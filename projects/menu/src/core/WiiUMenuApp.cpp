@@ -9180,6 +9180,8 @@ void WiiUMenuApp::leaveSystemSleep() {
 
     if (m_config.lockScreenEnabled)
         enterLockView(true);
+    else
+        sampleConsoleBatteryNow();
     DebugLog::log("[power] wake: lockView=%d", m_lockViewActive ? 1 : 0);
 
     // The vi layer/swapchain goes stale across sleep: PresentQueue::acquireImage
@@ -9214,6 +9216,7 @@ void WiiUMenuApp::enterLockView(bool instant) {
     if (m_lockViewActive && m_lockScreen->isActive()) {
         m_lockScreen->rearmInput();
         m_lockScreen->refreshNow();
+        sampleConsoleBatteryNow();
         if (m_contentLayer)
             m_contentLayer->setVisible(false);
         if (m_bgLayer)
@@ -9253,8 +9256,8 @@ void WiiUMenuApp::enterLockView(bool instant) {
     m_lockScreen->setGameIcon(std::move(gameIcon), iconW, iconH);
     m_lockScreen->setSuspendedTitle(suspendedGame, canResume);
 
-    if (m_consoleBatteryPercent > 0)
-        m_lockScreen->setBatteryStatus(m_consoleBatteryPercent, m_consoleBatteryCharging);
+    // Fresh PSM sample — do not paint Lock from a stale HOME cache.
+    sampleConsoleBatteryNow();
     m_lockScreen->setUse12HourClock(m_config.clockUse12Hour);
     m_lockScreen->setTransition(static_cast<LockScreen::Transition>(
         std::clamp(m_config.lockScreenTransition, 0, 3)));
@@ -9967,7 +9970,9 @@ void WiiUMenuApp::applyConsoleBatteryStatus(int percent, bool charging) {
         m_battery->setBatteryStatus(static_cast<uint32_t>(percent), charging);
     if (m_quickSettings)
         m_quickSettings->setBatteryStatus(percent, charging);
-    if (m_lockScreen && m_lockViewActive)
+    // Prefer isActive() so a Lock surface that is painting still tracks charge
+    // even if m_lockViewActive races a handoff.
+    if (m_lockScreen && (m_lockViewActive || m_lockScreen->isActive()))
         m_lockScreen->setBatteryStatus(percent, charging);
     if (!changed || !m_grid)
         return;
@@ -9975,6 +9980,41 @@ void WiiUMenuApp::applyConsoleBatteryStatus(int percent, bool charging) {
         if (icon && icon->widgetType() == switchu::widgets::WidgetType::Batteries)
             icon->setConsoleBattery(percent, charging);
     }
+}
+
+void WiiUMenuApp::sampleConsoleBatteryNow() {
+#ifdef SWITCHU_MENU
+    u32 pct = 0;
+    if (R_FAILED(psmGetBatteryChargePercentage(&pct)))
+        return;
+    if (pct > 100)
+        pct = 100;
+    PsmChargerType ct = PsmChargerType_Unconnected;
+    if (R_FAILED(psmGetChargerType(&ct)))
+        ct = PsmChargerType_Unconnected;
+    applyConsoleBatteryStatus(static_cast<int>(pct),
+                              ct != PsmChargerType_Unconnected);
+    m_consoleBatteryAge = 0.f;
+#endif
+}
+
+void WiiUMenuApp::tickConsoleBattery(float dt) {
+#ifdef SWITCHU_MENU
+    // Quick Settings already samples ~2 Hz and pushes into applyConsoleBatteryStatus.
+    if (m_quickSettings && m_quickSettings->isActive())
+        return;
+    if (leaveSplashActive())
+        return;
+
+    // Lock is the only battery chrome while up — poll a bit faster than HOME.
+    const float interval = m_lockViewActive ? 5.f : 15.f;
+    m_consoleBatteryAge += dt;
+    if (m_consoleBatteryAge < interval)
+        return;
+    sampleConsoleBatteryNow();
+#else
+    (void)dt;
+#endif
 }
 
 void WiiUMenuApp::tickControllerBatteries(float dt) {
@@ -10458,6 +10498,7 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
     }
 
     tickFrameTapLightPath(dt);
+    tickConsoleBattery(dt);
     tickControllerBatteries(dt);
     tickDisplayMode();
     // Plus / Minus arm here (before the grace tick) so solo taps share the same

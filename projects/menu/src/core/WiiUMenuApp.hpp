@@ -513,6 +513,10 @@ private:
     // Persist + sync QS/Theme Shop; enter/leave lite when FT viewer is not holding it.
     void applyBatterySaver(bool enabled);
     void applyConsoleBatteryStatus(int percent, bool charging);
+    // Slow local PSM sample for HOME/Lock chrome (daemon SMI can stall; QS
+    // already polls and was the only path that refreshed %).
+    void sampleConsoleBatteryNow();
+    void tickConsoleBattery(float dt);
     void tickControllerBatteries(float dt);
     void tickDisplayMode();
     void logFrameTapLightSoak(const char* tag);
@@ -1022,6 +1026,7 @@ private:
     std::vector<std::uint8_t> m_widgetAssetKeepScratch;
     int m_consoleBatteryPercent = 0;
     bool m_consoleBatteryCharging = false;
+    float m_consoleBatteryAge = 15.f; // first sample soon after boot
     std::vector<GlossyIcon::ControllerBattery> m_controllerBatteries;
     float m_controllerBatteryAge = 8.f;
     int m_lastOperationMode = -1;

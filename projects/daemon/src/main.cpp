@@ -1277,10 +1277,11 @@ static Result setManualDateTime(const smi::ManualDateTimeArgs& args) {
     return 0;
 }
 
-static void pushNotification(smi::MenuMessage msg,
+static bool pushNotification(smi::MenuMessage msg,
                              uint64_t app_id = 0,
                              uint32_t payload = 0) {
-    if (!daemon::menu_la::isActive()) return;
+    if (!daemon::menu_la::isActive())
+        return false;
     smi::DaemonNotification notif{};
     notif.magic   = smi::kNotifyMagic;
     notif.msg     = msg;
@@ -1291,14 +1292,14 @@ static void pushNotification(smi::MenuMessage msg,
         Result rc = appletStorageWrite(&st, 0, &notif, sizeof(notif));
         if (R_SUCCEEDED(rc)) {
             switchu::FileLog::log("[notify] push msg=%u", (unsigned)msg);
-            daemon::menu_la::pushStorage(&st);
-        } else {
-            appletStorageClose(&st);
-            switchu::FileLog::log("[notify] write FAIL: 0x%X msg=%u", rc, (unsigned)msg);
+            return R_SUCCEEDED(daemon::menu_la::pushStorage(&st));
         }
-    } else {
-        switchu::FileLog::log("[notify] push FAIL (alloc) msg=%u", (unsigned)msg);
+        appletStorageClose(&st);
+        switchu::FileLog::log("[notify] write FAIL: 0x%X msg=%u", rc, (unsigned)msg);
+        return false;
     }
+    switchu::FileLog::log("[notify] push FAIL (alloc) msg=%u", (unsigned)msg);
+    return false;
 }
 
 static bool queryBatteryStatus(uint8_t& percent, PsmChargerType& chargerType) {
@@ -1340,14 +1341,19 @@ static bool pushBatteryStatusNotification(bool force) {
         return true;
     }
 
+    const uint32_t payload = smi::makeBatteryPayload(percent, static_cast<uint32_t>(chargerType));
+    switchu::FileLog::log("[battery] notify percent=%u charger=%u force=%d",
+                          (unsigned)percent,
+                          (unsigned)chargerType,
+                          force ? 1 : 0);
+    // Only advance last-sent after InteractiveInData succeeds. Updating first
+    // left HOME stuck when a push failed: later heartbeats saw "unchanged" and
+    // skipped until the next percent tick (QS still looked fine — it polls PSM).
+    if (!pushNotification(smi::MenuMessage::BatteryStatusChanged, 0, payload))
+        return false;
+
     g_lastBatteryPercent = percent;
     g_lastChargerType = chargerType;
-
-    const uint32_t payload = smi::makeBatteryPayload(percent, static_cast<uint32_t>(chargerType));
-    switchu::FileLog::log("[battery] notify percent=%u charger=%u",
-                          (unsigned)percent,
-                          (unsigned)chargerType);
-    pushNotification(smi::MenuMessage::BatteryStatusChanged, 0, payload);
     g_lastBatteryPollTick = armGetSystemTick();
     return true;
 }
@@ -2943,7 +2949,11 @@ static void mainLoop() {
         const uint64_t now = armGetSystemTick();
         if (g_lastBatteryPollTick == 0
             || armTicksToNs(now - g_lastBatteryPollTick) >= kBatteryHeartbeatNs) {
-            pushBatteryStatusNotification(false);
+            // Force every ~2 min so a missed InteractiveInData still reconciles
+            // even when PSM reports the same percent as the last successful push.
+            static uint8_t s_batteryHeartbeatGen = 0;
+            const bool forceReconcile = (++s_batteryHeartbeatGen % 4u) == 0u;
+            pushBatteryStatusNotification(forceReconcile);
         }
     }
 
