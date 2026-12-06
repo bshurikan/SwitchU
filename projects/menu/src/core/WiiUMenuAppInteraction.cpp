@@ -1903,6 +1903,7 @@ void WiiUMenuApp::armHomeChordShortcut(HomeChordShortcut which) {
         case HomeChordShortcut::Properties:    self = nxui::Button::Plus; break;
         case HomeChordShortcut::ChangeView:    self = nxui::Button::Minus; break;
         case HomeChordShortcut::Orientation:   self = nxui::Button::LStick; break;
+        case HomeChordShortcut::ActionHints:   self = nxui::Button::RStick; break;
         case HomeChordShortcut::NavLeft:       self = nxui::Button::DLeft; break;
         case HomeChordShortcut::NavRight:      self = nxui::Button::DRight; break;
         case HomeChordShortcut::NavUp:         self = nxui::Button::DUp; break;
@@ -2001,27 +2002,6 @@ void WiiUMenuApp::openFocusedSelectionProperties() {
 void WiiUMenuApp::tickHomeChordShortcutGuards(float dt) {
     auto& input = app().input();
 
-    // Leave HOME / overlays: drop any armed HOME chord action.
-    // Edit-move / page / activate stay valid while rearranging; cancel only
-    // when focus leaves the HOME root or a modal takes over.
-    const bool homeRoot = m_navigator.route() == switchu::navigation::Route::Home
-        && focusRoot() == &rootBox();
-    if (!homeRoot
-        || (m_quickSettings && m_quickSettings->isActive())
-        || (m_settings && m_settings->isActive())
-        || (m_themeShop && m_themeShop->isActive())
-        || (m_dialog && m_dialog->isActive())
-        || (m_contextMenu && m_contextMenu->isActive())
-        || (m_textEntry && m_textEntry->isActive())
-        || (m_gameOptions && m_gameOptions->isActive())
-        || (m_folderOptions && m_folderOptions->isActive())
-        || (m_controllerTest && m_controllerTest->isActive())
-        || (m_profileCarousel && m_profileCarousel->isActive())
-        || (m_userSelect && m_userSelect->isActive())) {
-        cancelHomeChordShortcuts();
-        return;
-    }
-
     // Shoulder/face: fire only on a clean short release. Holding past
     // kHomeChordTapMaxSec (or with companions) treats the button as a modifier
     // for Sphaira / Ultrahand / HOS — never opens Quick Settings mid-hold.
@@ -2044,6 +2024,51 @@ void WiiUMenuApp::tickHomeChordShortcutGuards(float dt) {
         if (pendingSec >= kHomeChordTapMaxSec)
             pendingSec = -1.f; // became a hold-modifier; ignore later release
     };
+
+    // R3 legend is global (any screen with hint capsules) — settle before the
+    // HOME-root cancel so Ultrahand-style R3 chords never flip the legend.
+    settleTapOnly(HomeChordShortcut::ActionHints, nxui::Button::RStick, [this]() {
+        if (leaveSplashActive() || m_lockViewActive)
+            return;
+        if (m_controllerTest && m_controllerTest->isActive())
+            return;
+        if (m_heroCustomize && m_heroCustomize->isActive()
+            && m_heroCustomize->isAdjusting())
+            return;
+        if (m_launchAnim && m_launchAnim->isPlaying())
+            return;
+        if (m_hintCapsules.empty())
+            return;
+        m_config.actionHintsVisible = !m_config.actionHintsVisible;
+        m_config.save();
+        m_audio.playSfx(Sfx::Navigate);
+    });
+
+    // Leave HOME / overlays: drop HOME chord actions (keep R3 legend pending).
+    // Edit-move / page / activate stay valid while rearranging; cancel only
+    // when focus leaves the HOME root or a modal takes over.
+    const bool homeRoot = m_navigator.route() == switchu::navigation::Route::Home
+        && focusRoot() == &rootBox();
+    if (!homeRoot
+        || (m_quickSettings && m_quickSettings->isActive())
+        || (m_settings && m_settings->isActive())
+        || (m_themeShop && m_themeShop->isActive())
+        || (m_dialog && m_dialog->isActive())
+        || (m_contextMenu && m_contextMenu->isActive())
+        || (m_textEntry && m_textEntry->isActive())
+        || (m_gameOptions && m_gameOptions->isActive())
+        || (m_folderOptions && m_folderOptions->isActive())
+        || (m_controllerTest && m_controllerTest->isActive())
+        || (m_profileCarousel && m_profileCarousel->isActive())
+        || (m_userSelect && m_userSelect->isActive())) {
+        const auto keep = static_cast<std::size_t>(HomeChordShortcut::ActionHints);
+        for (std::size_t i = 0; i < static_cast<std::size_t>(HomeChordShortcut::Count); ++i) {
+            if (i == keep)
+                continue;
+            m_pendingHomeChordSec[i] = -1.f;
+        }
+        return;
+    }
 
     // D-pad: short grace then fire while held so Application repeat can continue.
     auto settleNav = [&](HomeChordShortcut which, nxui::Button self, auto&& fire) {
@@ -2356,10 +2381,19 @@ void WiiUMenuApp::wireGlobalActions() {
             {
                 {i18n.tr("button.cancel", "Cancel"), [this]() {}, true},
                 {i18n.tr("button.close", "Close"),  [this]() {
-                    m_launcher.terminateApplication();
                     // Keep the visible suspended state until the daemon emits
                     // ApplicationExited. Clearing it optimistically made a
                     // failed termination indistinguishable from success.
+                    // Daemon terminate runs async now — keep HOME painting and
+                    // soft-land icons while Close Software finishes.
+                    if (m_grid)
+                        m_iconStreamer.startSoftLanding(3.0f, 1, 2.0f, 2);
+                    if (m_settings) {
+                        m_settings->requestToast(
+                            nxui::I18n::instance().tr("game.closing", "Closing…"),
+                            4.0f);
+                    }
+                    m_launcher.terminateApplication();
                 }, true}
             },
             1,
@@ -2463,7 +2497,19 @@ void WiiUMenuApp::showGameContextMenu(GlossyIcon* icon) {
                                        m_grid->allIcons());
         }
     });
-    m_gameOptions->onCloseSoftware([this]() { m_launcher.terminateApplication(); });
+    m_gameOptions->onCloseSoftware([this]() {
+        if (m_launcher.isTerminatePending())
+            return;
+        if (m_grid)
+            m_iconStreamer.startSoftLanding(3.0f, 1, 2.0f, 2);
+        if (m_gameOptions)
+            m_gameOptions->requestToast(
+                nxui::I18n::instance().tr("game.closing", "Closing…"), 4.0f);
+        else if (m_settings)
+            m_settings->requestToast(
+                nxui::I18n::instance().tr("game.closing", "Closing…"), 4.0f);
+        m_launcher.terminateApplication();
+    });
     m_gameOptions->onDeleteSoftware([this, titleId, title]() {
         auto& localI18n = nxui::I18n::instance();
         m_dialogReturnFocus = m_gameOptions.get();
