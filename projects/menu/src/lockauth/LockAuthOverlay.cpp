@@ -37,6 +37,17 @@ const char* comboLabel(std::uint32_t b) {
     return "?";
 }
 
+// Match HOME/FocusManager: D-pad and either stick move focus the same way.
+bool navPressed(nxui::Input& input, nxui::Button dpad,
+                nxui::Button lStick, nxui::Button rStick) {
+    return input.isDown(dpad) || input.isDown(lStick) || input.isDown(rStick);
+}
+
+bool navHeld(nxui::Input& input, nxui::Button dpad,
+             nxui::Button lStick, nxui::Button rStick) {
+    return input.isHeld(dpad) || input.isHeld(lStick) || input.isHeld(rStick);
+}
+
 } // namespace
 
 LockAuthOverlay::LockAuthOverlay() {
@@ -47,12 +58,16 @@ LockAuthOverlay::LockAuthOverlay() {
     setBlurEnabled(false);
     setFrameworkTouchEnabled(false);
     // Swallow FocusManager actions — real handling is in handleInput().
-    // Without these, D-pad can fall through spatial nav / parent layers.
+    // Without these, D-pad/stick can fall through spatial nav / parent layers.
     auto swallow = []() {};
     for (auto b : {nxui::Button::A, nxui::Button::B, nxui::Button::X, nxui::Button::Y,
                    nxui::Button::Plus, nxui::Button::Minus,
                    nxui::Button::DUp, nxui::Button::DDown,
                    nxui::Button::DLeft, nxui::Button::DRight,
+                   nxui::Button::LStickU, nxui::Button::LStickD,
+                   nxui::Button::LStickL, nxui::Button::LStickR,
+                   nxui::Button::RStickU, nxui::Button::RStickD,
+                   nxui::Button::RStickL, nxui::Button::RStickR,
                    nxui::Button::L, nxui::Button::R,
                    nxui::Button::ZL, nxui::Button::ZR}) {
         addAction(static_cast<std::uint64_t>(b), swallow);
@@ -440,8 +455,10 @@ void LockAuthOverlay::handleInput(nxui::Input& input) {
         const bool stillHeld =
             input.isHeld(B::A) || input.isHeld(B::B) || input.isHeld(B::X) ||
             input.isHeld(B::Y) || input.isHeld(B::Plus) || input.isHeld(B::Minus) ||
-            input.isHeld(B::DUp) || input.isHeld(B::DDown) ||
-            input.isHeld(B::DLeft) || input.isHeld(B::DRight) ||
+            navHeld(input, B::DUp, B::LStickU, B::RStickU) ||
+            navHeld(input, B::DDown, B::LStickD, B::RStickD) ||
+            navHeld(input, B::DLeft, B::LStickL, B::RStickL) ||
+            navHeld(input, B::DRight, B::LStickR, B::RStickR) ||
             input.isHeld(B::L) || input.isHeld(B::R) ||
             input.isHeld(B::ZL) || input.isHeld(B::ZR) ||
             input.isTouching();
@@ -473,10 +490,15 @@ void LockAuthOverlay::handleInput(nxui::Input& input) {
                 else handlePinKey(-2);
             }
         }
-        if (input.isDown(nxui::Button::DLeft)) m_padFocus = (m_padFocus % 3 == 0) ? m_padFocus + 2 : m_padFocus - 1;
-        if (input.isDown(nxui::Button::DRight)) m_padFocus = (m_padFocus % 3 == 2) ? m_padFocus - 2 : m_padFocus + 1;
-        if (input.isDown(nxui::Button::DUp)) m_padFocus = (m_padFocus < 3) ? m_padFocus + 9 : m_padFocus - 3;
-        if (input.isDown(nxui::Button::DDown)) m_padFocus = (m_padFocus >= 9) ? m_padFocus - 9 : m_padFocus + 3;
+        using B = nxui::Button;
+        if (navPressed(input, B::DLeft, B::LStickL, B::RStickL))
+            m_padFocus = (m_padFocus % 3 == 0) ? m_padFocus + 2 : m_padFocus - 1;
+        if (navPressed(input, B::DRight, B::LStickR, B::RStickR))
+            m_padFocus = (m_padFocus % 3 == 2) ? m_padFocus - 2 : m_padFocus + 1;
+        if (navPressed(input, B::DUp, B::LStickU, B::RStickU))
+            m_padFocus = (m_padFocus < 3) ? m_padFocus + 9 : m_padFocus - 3;
+        if (navPressed(input, B::DDown, B::LStickD, B::RStickD))
+            m_padFocus = (m_padFocus >= 9) ? m_padFocus - 9 : m_padFocus + 3;
         m_padFocus = std::clamp(m_padFocus, 0, 11);
         if (input.isDown(nxui::Button::A)) {
             const int hit = m_padFocus;
@@ -491,13 +513,14 @@ void LockAuthOverlay::handleInput(nxui::Input& input) {
     if (m_mode == Mode::Password) {
         // Compact QWERTY for controller + touch.
         const int rowLens[4] = {10, 10, 9, 7};
-        if (input.isDown(nxui::Button::DLeft))
+        using B = nxui::Button;
+        if (navPressed(input, B::DLeft, B::LStickL, B::RStickL))
             m_kbCol = (m_kbCol <= 0) ? rowLens[m_kbRow] - 1 : m_kbCol - 1;
-        if (input.isDown(nxui::Button::DRight))
+        if (navPressed(input, B::DRight, B::LStickR, B::RStickR))
             m_kbCol = (m_kbCol + 1) % rowLens[m_kbRow];
-        if (input.isDown(nxui::Button::DUp))
+        if (navPressed(input, B::DUp, B::LStickU, B::RStickU))
             m_kbRow = (m_kbRow + 3) % 4;
-        if (input.isDown(nxui::Button::DDown))
+        if (navPressed(input, B::DDown, B::LStickD, B::RStickD))
             m_kbRow = (m_kbRow + 1) % 4;
         m_kbCol = std::clamp(m_kbCol, 0, rowLens[m_kbRow] - 1);
         if (input.isDown(nxui::Button::A)) {
@@ -549,10 +572,15 @@ void LockAuthOverlay::handleInput(nxui::Input& input) {
             m_patternDrawing = false;
             submitPattern();
         }
-        if (input.isDown(nxui::Button::DLeft) && m_patternFocus % 3 > 0) --m_patternFocus;
-        if (input.isDown(nxui::Button::DRight) && m_patternFocus % 3 < 2) ++m_patternFocus;
-        if (input.isDown(nxui::Button::DUp) && m_patternFocus >= 3) m_patternFocus -= 3;
-        if (input.isDown(nxui::Button::DDown) && m_patternFocus < 6) m_patternFocus += 3;
+        using B = nxui::Button;
+        if (navPressed(input, B::DLeft, B::LStickL, B::RStickL) && m_patternFocus % 3 > 0)
+            --m_patternFocus;
+        if (navPressed(input, B::DRight, B::LStickR, B::RStickR) && m_patternFocus % 3 < 2)
+            ++m_patternFocus;
+        if (navPressed(input, B::DUp, B::LStickU, B::RStickU) && m_patternFocus >= 3)
+            m_patternFocus -= 3;
+        if (navPressed(input, B::DDown, B::LStickD, B::RStickD) && m_patternFocus < 6)
+            m_patternFocus += 3;
         if (input.isDown(nxui::Button::A)) {
             const auto before = m_pattern.size();
             patternAddCell(m_patternFocus);
