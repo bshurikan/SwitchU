@@ -260,6 +260,15 @@ static std::atomic<bool> g_running{true};
 static std::atomic<bool> g_powerSequenceStarted{false};
 static UEvent g_mainWakeEvent{};
 static UEvent g_controlCacheWakeEvent{};
+
+// Defined with the other workers further below.
+static Result startTerminateWorker(uint64_t titleId);
+static bool finishTerminateWorker();
+static bool pushNotification(smi::MenuMessage msg,
+                             uint64_t app_id = 0,
+                             uint32_t payload = 0);
+static std::atomic<bool> g_terminateWorkerBusy{false};
+static std::atomic<bool> g_terminateWorkerDone{false};
 static Event g_generalChannelEvent{};
 static bool g_generalChannelEventReady = false;
 static std::atomic<bool> g_eventRefreshPending{false};
@@ -370,6 +379,10 @@ static uint64_t g_catalogHoldNs = 0;
 static constexpr uint64_t kCatalogHoldAfterHomeNs = 2'000'000'000ULL;
 static constexpr uint64_t kCatalogHoldAfterMenuLaunchNs = 800'000'000ULL;
 static constexpr uint64_t kCatalogHoldAfterMenuReadyNs = 200'000'000ULL;
+// Close Software / homebrew Exit: menu soft-lands while ns/SD catalog work
+// would otherwise hitch navigation. Hold longer than HOME (game still resident
+// there; here the title just died and FS is often busiest).
+static constexpr uint64_t kCatalogHoldAfterAppExitNs = 5'000'000'000ULL;
 static constexpr const char* kAppCatalogPath = "sdmc:/config/SwitchU/applist.bin";
 static constexpr const char* kAppCatalogTmpPath = "sdmc:/config/SwitchU/applist.tmp";
 static constexpr const char* kAppCatalogBackupPath = "sdmc:/config/SwitchU/applist.bak";
@@ -1018,9 +1031,21 @@ struct ScopedService {
 
 // CPU FastLoad boost can outlive the title that requested it (menu then draws
 // at a crawl with GPU throttled). Clear boost when apps exit / menu is ready.
+//
+// Separately: with no resident title Horizon falls back to handheld default
+// 0x00020003 (GPU 307 MHz). SwitchU's themed HOME is GPU-bound there (~33 ms
+// frames) while HOME-with-suspended stays ~16 ms. When the menu is alone,
+// bump to a stock higher-GPU profile — but NEVER on the same tick as menu
+// launch / MenuReady→SetLockScreen (that caused ~600ms black / SMI stalls).
 static bool isBoostPerformanceConfiguration(u32 config) {
     return config >= 0x92220009u && config <= 0x9222000Cu;
 }
+
+static constexpr u32 kMenuAloneHandheldPerfConfig = 0x92220008u; // Gpu460.8
+static constexpr u32 kMenuAloneDockedPerfConfig   = 0x00010001u; // Gpu768
+static constexpr uint64_t kMenuAlonePerfBumpDelayNs = 2'000'000'000ULL;
+static std::atomic<bool> g_pendingMenuAlonePerfBump{false};
+static uint64_t g_menuAlonePerfBumpNotBefore = 0;
 
 static Result readPerformanceConfiguration(Service& apmSys, u32& out) {
     return serviceDispatchOut(&apmSys, 7, out);
@@ -1030,6 +1055,37 @@ static Result readPerformanceConfiguration(Service& apmSys, u32& out) {
 // apm GetPerformanceMode). Handheld + dock power → "Official charger".
 static u32 performanceModeForOperationMode() {
     return (appletGetOperationMode() == AppletOperationMode_Console) ? 1u : 0u;
+}
+
+static Result setApmPerformanceConfigurations(u32 handheld, u32 docked) {
+    Service apm{};
+    Result rc = smGetService(&apm, "apm");
+    if (R_FAILED(rc))
+        return rc;
+
+    Service session{};
+    rc = serviceDispatch(&apm, 0,
+                         .out_num_objects = 1,
+                         .out_objects = &session);
+    if (R_FAILED(rc)) {
+        serviceClose(&apm);
+        return rc;
+    }
+
+    struct {
+        u32 mode;
+        u32 conf;
+    } in{};
+    in.mode = static_cast<u32>(ApmPerformanceMode_Normal);
+    in.conf = handheld;
+    const Result rcH = serviceDispatchIn(&session, 0, in);
+    in.mode = static_cast<u32>(ApmPerformanceMode_Boost);
+    in.conf = docked;
+    const Result rcD = serviceDispatchIn(&session, 0, in);
+
+    serviceClose(&session);
+    serviceClose(&apm);
+    return R_FAILED(rcH) ? rcH : rcD;
 }
 
 /// Re-assert Handheld(0) / Docked(1) from OperationMode without clearing CPU
@@ -1075,15 +1131,57 @@ static void restoreNormalPerformance(const char* source) {
     const u32 perfMode = performanceModeForOperationMode();
     const Result reqRc = serviceDispatchIn(&apmSys.value, 0, perfMode);
     const Result loadRc = serviceDispatch(&apmSys.value, 5);
+
+    const bool menuAlone = !daemon::app::isRunning();
+    if (menuAlone) {
+        g_pendingMenuAlonePerfBump.store(true, std::memory_order_release);
+        g_menuAlonePerfBumpNotBefore =
+            armGetSystemTick() + armNsToTicks(kMenuAlonePerfBumpDelayNs);
+    } else {
+        g_pendingMenuAlonePerfBump.store(false, std::memory_order_release);
+        g_menuAlonePerfBumpNotBefore = 0;
+    }
+
     u32 after = 0;
     const Result afterRc = readPerformanceConfiguration(apmSys.value, after);
 
     switchu::FileLog::log(
         "[perf-config] %s boost reset before=0x%08X(boost=%d rc=0x%X) set=0x%X "
-        "reqMode=%u req=0x%X load=0x%X after=0x%08X(boost=%d rc=0x%X)",
+        "reqMode=%u req=0x%X load=0x%X alone=%d bumpQueued=%d "
+        "after=0x%08X(boost=%d rc=0x%X)",
         source, before, isBoostPerformanceConfiguration(before) ? 1 : 0, beforeRc,
-        setRc, perfMode, reqRc, loadRc, after,
+        setRc, perfMode, reqRc, loadRc, menuAlone ? 1 : 0, menuAlone ? 1 : 0, after,
         isBoostPerformanceConfiguration(after) ? 1 : 0, afterRc);
+}
+
+static void applyPendingMenuAlonePerformanceBump() {
+    if (!g_pendingMenuAlonePerfBump.load(std::memory_order_acquire))
+        return;
+    if (g_menuAlonePerfBumpNotBefore != 0
+        && armGetSystemTick() < g_menuAlonePerfBumpNotBefore)
+        return;
+    if (!g_pendingMenuAlonePerfBump.exchange(false, std::memory_order_acq_rel))
+        return;
+    if (daemon::app::isRunning() || hosversionBefore(7, 0, 0))
+        return;
+
+    const Result bumpRc = setApmPerformanceConfigurations(
+        kMenuAloneHandheldPerfConfig, kMenuAloneDockedPerfConfig);
+
+    ScopedService apmSys;
+    u32 after = 0;
+    Result afterRc = 0xFFFFFFFF;
+    Result reqRc = 0xFFFFFFFF;
+    if (R_SUCCEEDED(smGetService(&apmSys.value, "apm:sys"))) {
+        const u32 perfMode = performanceModeForOperationMode();
+        if (R_SUCCEEDED(bumpRc))
+            reqRc = serviceDispatchIn(&apmSys.value, 0, perfMode);
+        afterRc = readPerformanceConfiguration(apmSys.value, after);
+    }
+
+    switchu::FileLog::log(
+        "[perf-config] menu-alone bump=0x%X req=0x%X after=0x%08X(rc=0x%X)",
+        bumpRc, reqRc, after, afterRc);
 }
 
 static Result openTimeAdminService(ScopedService& out) {
@@ -1278,8 +1376,8 @@ static Result setManualDateTime(const smi::ManualDateTimeArgs& args) {
 }
 
 static bool pushNotification(smi::MenuMessage msg,
-                             uint64_t app_id = 0,
-                             uint32_t payload = 0) {
+                             uint64_t app_id,
+                             uint32_t payload) {
     if (!daemon::menu_la::isActive())
         return false;
     smi::DaemonNotification notif{};
@@ -2293,12 +2391,13 @@ static void handleMenuCommand() {
 
     case smi::SystemMessage::TerminateApplication:
         {
+        // Run off the SMI/main thread. RequestExit can stall for tens of
+        // seconds on wedged titles; blocking here froze HOME (and Interactive
+        // Out handoff) while Close Software sat on a black/laggy wait.
         const uint64_t terminatingTitleId = daemon::app::suspendedTitleId();
-        result = daemon::app::terminate();
+        result = startTerminateWorker(terminatingTitleId);
         recordOperationResult(requestId, msg, result, terminatingTitleId);
-        if (R_SUCCEEDED(result)) {
-            pushNotification(smi::MenuMessage::ApplicationExited);
-        } else {
+        if (R_FAILED(result)) {
             pushNotification(smi::MenuMessage::OperationFailed,
                              terminatingTitleId,
                              static_cast<uint32_t>(result));
@@ -3130,8 +3229,11 @@ static void mainLoop() {
     }
 
     didWork |= consumeOneAction();
+    didWork |= finishTerminateWorker();
 
-    if (daemon::app::checkFinished()) {
+    // Skip while Close Software owns the Join (avoids racing the terminate worker).
+    if (!g_terminateWorkerBusy.load(std::memory_order_acquire)
+        && daemon::app::checkFinished()) {
         switchu::FileLog::log("[main] app exited");
         restoreNormalPerformance("app-exit");
         if (g_pendingHomeMenuLaunch) {
@@ -3143,9 +3245,15 @@ static void mainLoop() {
             g_pendingHomeMenuLockWake = 0;
         }
         if (daemon::menu_la::isActive()) {
+            // Menu stayed up — still keep catalog/views off the nav path briefly
+            // while the closed title's FS teardown settles.
+            armCatalogHold(kCatalogHoldAfterAppExitNs);
             pushNotification(smi::MenuMessage::ApplicationExited);
         } else {
-            daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
+            // AppletReturn: leave splash + lean init + no cold-boot Lock.
+            armCatalogHold(kCatalogHoldAfterAppExitNs);
+            noteMenuLaunch("app-exit");
+            daemon::menu_la::launch(smi::MenuStartMode::AppletReturn, buildSystemStatus());
         }
         didWork = true;
     }
@@ -3156,9 +3264,16 @@ static void mainLoop() {
         && !g_menuGfxRelaunchPending
         && !g_menuGfxAwaitingReady
         && g_menuGfxRelaunchTries < kMenuGfxRelaunchMaxTries) {
-        switchu::FileLog::log("[main] no app/menu active; relaunching menu");
-        daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
+        // Soft session restore (Close Software / homebrew Exit often lands here
+        // after the menu holder dies). Prefer AppletReturn over MainMenu so we
+        // do not treat it like StartupBoot (Lock + cold laggy init).
+        switchu::FileLog::log("[main] no app/menu active; soft-relaunching menu (AppletReturn)");
+        armCatalogHold(kCatalogHoldAfterAppExitNs);
+        noteMenuLaunch("soft-relaunch");
+        daemon::menu_la::launch(smi::MenuStartMode::AppletReturn, buildSystemStatus());
     }
+
+    applyPendingMenuAlonePerformanceBump();
 }
 
 static bool mainLoopNeedsFastTick() {
@@ -3495,6 +3610,100 @@ static void stopControlCacheWorker() {
 }
 
 static Thread g_catalogViewsThread = {};
+
+// Close Software worker — keeps SMI/main responsive while RequestExit/Join run.
+static Thread g_terminateThread = {};
+static Result g_terminateWorkerResult = 0;
+static uint64_t g_terminateWorkerTitleId = 0;
+
+static void terminateThreadFunc(void* arg) {
+    (void)arg;
+    g_terminateWorkerResult = daemon::app::terminate();
+    g_terminateWorkerDone.store(true, std::memory_order_release);
+    ueventSignal(&g_mainWakeEvent);
+}
+
+static Result startTerminateWorker(uint64_t titleId) {
+    if (g_terminateWorkerBusy.load(std::memory_order_acquire)) {
+        switchu::FileLog::log("[app] terminate already in flight title=0x%016lX",
+                              g_terminateWorkerTitleId);
+        return MAKERESULT(Module_Libnx, 0x1FD);
+    }
+    if (titleId == 0 && !daemon::app::isRunning()) {
+        switchu::FileLog::log("[app] terminate ignored — nothing running");
+        return 0;
+    }
+
+    g_terminateWorkerBusy.store(true, std::memory_order_release);
+    g_terminateWorkerDone.store(false, std::memory_order_release);
+    g_terminateWorkerResult = 0;
+    g_terminateWorkerTitleId = titleId;
+    switchu::FileLog::log("[app] terminate worker start title=0x%016lX", titleId);
+
+    Result rc = threadCreate(&g_terminateThread, terminateThreadFunc, nullptr,
+                             nullptr, 0x10000, 0x2D, -2);
+    if (R_SUCCEEDED(rc))
+        rc = threadStart(&g_terminateThread);
+    if (R_FAILED(rc)) {
+        g_terminateWorkerBusy.store(false, std::memory_order_release);
+        switchu::FileLog::log("[app] terminate worker FAIL: 0x%X — sync fallback", rc);
+        const Result termRc = daemon::app::terminate();
+        restoreNormalPerformance("terminate-sync");
+        if (R_SUCCEEDED(termRc)) {
+            armCatalogHold(kCatalogHoldAfterAppExitNs);
+            if (daemon::menu_la::isActive())
+                pushNotification(smi::MenuMessage::ApplicationExited);
+            else {
+                noteMenuLaunch("terminate-sync-return");
+                daemon::menu_la::launch(smi::MenuStartMode::AppletReturn,
+                                        buildSystemStatus());
+            }
+        }
+        return termRc;
+    }
+    return 0;
+}
+
+static bool finishTerminateWorker() {
+    if (!g_terminateWorkerDone.load(std::memory_order_acquire))
+        return false;
+    g_terminateWorkerDone.store(false, std::memory_order_release);
+    threadWaitForExit(&g_terminateThread);
+    threadClose(&g_terminateThread);
+    g_terminateThread = {};
+
+    const Result rc = g_terminateWorkerResult;
+    const uint64_t titleId = g_terminateWorkerTitleId;
+    g_terminateWorkerBusy.store(false, std::memory_order_release);
+    switchu::FileLog::log("[app] terminate worker done title=0x%016lX rc=0x%X menu_active=%d",
+                          titleId, rc, daemon::menu_la::isActive() ? 1 : 0);
+    // Critical: when the menu stays resident through Close Software we never
+    // hit checkFinished()'s app-exit path or a fresh MenuReady. FastLoad boost
+    // then outlives the title and HOME crawls (~10fps) until a later relaunch.
+    restoreNormalPerformance("terminate-done");
+
+    if (R_SUCCEEDED(rc)) {
+        armCatalogHold(kCatalogHoldAfterAppExitNs);
+        if (daemon::menu_la::isActive()) {
+            // Ideal Close Software path: menu stayed up — just clear suspended.
+            pushNotification(smi::MenuMessage::ApplicationExited);
+        } else {
+            // Menu died during terminate (or Close raced a holder exit). Soft
+            // return like HOME / applet handoff — leave splash, no Lock.
+            noteMenuLaunch("terminate-return");
+            daemon::menu_la::launch(smi::MenuStartMode::AppletReturn,
+                                    buildSystemStatus());
+        }
+    } else if (daemon::menu_la::isActive()) {
+        pushNotification(smi::MenuMessage::OperationFailed, titleId,
+                         static_cast<uint32_t>(rc));
+    } else {
+        armCatalogHold(kCatalogHoldAfterAppExitNs);
+        noteMenuLaunch("terminate-fail-return");
+        daemon::menu_la::launch(smi::MenuStartMode::AppletReturn, buildSystemStatus());
+    }
+    return true;
+}
 
 // Runs only the ns application-view query for a posted rebuild; everything
 // that touches shared catalog state stays on the main thread.

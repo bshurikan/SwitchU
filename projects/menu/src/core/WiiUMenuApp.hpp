@@ -469,6 +469,7 @@ private:
         Properties,        // Plus
         ChangeView,        // Minus
         Orientation,       // L3 — Flip-Grip cycle (chord-grace like shoulders)
+        ActionHints,       // R3 — legend show/hide (solo tap only)
         NavLeft,           // D-pad Left
         NavRight,          // D-pad Right
         NavUp,             // D-pad Up
@@ -1197,6 +1198,8 @@ private:
     bool  m_audioInitPending = false;
     bool  m_audioHeldLogged  = false;
     bool m_fastReturnRequested = false;
+    // True for AppletReturn after the title fully exited (not HOME suspend).
+    bool m_heavyAppExitReturn = false;
     bool m_startLocked = false; // MenuStartMode::LockScreen with suspended game
     bool m_parentalLockActive = false; // PlayGuard / stock pctl play-timer lockout
     void requestParentalUnlock(switchu::smi::ParentalAuthMode mode,
@@ -1231,7 +1234,7 @@ private:
     // >=0 while an armed HOME shortcut is pending; <0 idle.
     float m_pendingHomeChordSec[static_cast<std::size_t>(HomeChordShortcut::Count)] = {
         -1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f,
-        -1.f, -1.f, -1.f, -1.f, -1.f
+        -1.f, -1.f, -1.f, -1.f, -1.f, -1.f
     };
     // D-pad: fire once after this grace while held, then Application repeats.
     static constexpr float kHomeChordGraceSec = 0.08f;

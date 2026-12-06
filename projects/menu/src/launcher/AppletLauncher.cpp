@@ -17,10 +17,14 @@ bool AppletLauncher::isAppSuspended(uint64_t titleId) const {
     return m_suspendedTitleId != 0 && m_suspendedTitleId == titleId;
 }
 uint64_t AppletLauncher::suspendedTitleId() const { return m_suspendedTitleId; }
+bool AppletLauncher::isTerminatePending() const { return m_terminatePending.load(); }
 
 void AppletLauncher::setAppRunning(bool v)          { m_appRunning = v; }
 void AppletLauncher::setAppHasForeground(bool v)    { m_appHasForeground = v; }
 void AppletLauncher::setSuspendedTitleId(uint64_t v){ m_suspendedTitleId = v; }
+void AppletLauncher::clearTerminatePending() {
+    m_terminatePending.store(false);
+}
 
 void AppletLauncher::setStartupStatus(uint64_t suspendedTitleId, bool appRunning) {
     m_suspendedTitleId = suspendedTitleId;
@@ -172,10 +176,18 @@ void AppletLauncher::terminateApplication() {
         DebugLog::log("[launcher] no app suspended, nothing to terminate");
         return;
     }
+    bool expected = false;
+    if (!m_terminatePending.compare_exchange_strong(expected, true)) {
+        DebugLog::log("[launcher] terminate already pending 0x%016lX",
+                      (uint64_t)m_suspendedTitleId);
+        return;
+    }
     DebugLog::log("[launcher] requesting terminate 0x%016lX", (uint64_t)m_suspendedTitleId);
     const Result rc = switchu::menu::smi_cmd::terminateApplication();
-    if (R_FAILED(rc))
+    if (R_FAILED(rc)) {
+        m_terminatePending.store(false);
         DebugLog::log("[launcher] terminate command FAIL: 0x%X", rc);
+    }
 }
 
 void AppletLauncher::checkRunningApplication() {
@@ -187,9 +199,11 @@ bool AppletLauncher::isAppRunning() const            { return false; }
 bool AppletLauncher::appHasForeground() const        { return false; }
 bool AppletLauncher::isAppSuspended(uint64_t) const  { return false; }
 uint64_t AppletLauncher::suspendedTitleId() const    { return 0; }
+bool AppletLauncher::isTerminatePending() const      { return false; }
 void AppletLauncher::setAppRunning(bool)             {}
 void AppletLauncher::setAppHasForeground(bool)       {}
 void AppletLauncher::setSuspendedTitleId(uint64_t)   {}
+void AppletLauncher::clearTerminatePending()         {}
 
 void AppletLauncher::launchAlbum()             {}
 void AppletLauncher::launchMiiEditor()         {}

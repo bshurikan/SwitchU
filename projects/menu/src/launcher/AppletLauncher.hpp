@@ -36,10 +36,12 @@ public:
     bool     appHasForeground() const;
     bool     isAppSuspended(uint64_t titleId) const;
     uint64_t suspendedTitleId() const;
+    bool     isTerminatePending() const;
 
     void setAppRunning(bool v);
     void setAppHasForeground(bool v);
     void setSuspendedTitleId(uint64_t v);
+    void clearTerminatePending();
 
 #ifdef SWITCHU_MENU
     void setStartupStatus(uint64_t suspendedTitleId, bool appRunning);
@@ -53,6 +55,7 @@ private:
     std::atomic<bool>     m_appRunning{false};
     std::atomic<bool>     m_appHasForeground{false};
     std::atomic<uint64_t> m_suspendedTitleId{0};
+    std::atomic<bool>     m_terminatePending{false};
 #endif
 
     Callbacks m_cb;

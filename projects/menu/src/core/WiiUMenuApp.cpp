@@ -541,6 +541,13 @@ void WiiUMenuApp::setStartupStatus(const switchu::smi::SystemStatus& status, boo
     // Keep fast-return splash for normal AppletReturn / title resume only.
     m_fastReturnRequested = !m_startLocked
         && (fastReturn || status.suspended_app_id != 0);
+    // AppletReturn after Close Software / homebrew Exit has no suspended title.
+    // HOME return keeps the game resident; app-exit return contends with FS
+    // teardown — use a heavier soft-land so nav stays smooth.
+    m_heavyAppExitReturn = m_fastReturnRequested
+        && status.suspended_app_id == 0
+        && !startupBoot
+        && !m_startLocked;
     // Public HTTPS Date once per console boot. HOME restarts after homebrew;
     // the daemon keeps the session flag and the RTC keeps ticking.
     // LockScreen wake often has a dead time:s session — always allow sync even
@@ -6501,20 +6508,27 @@ void WiiUMenuApp::closeFolder(bool preserveEditMode, bool animated) {
 }
 
 void WiiUMenuApp::paceShelfAfterOverlayClose() {
-    if (!preferSingleRowPosters())
+    if (!preferSingleRowPosters() && !m_heavyAppExitReturn)
         return;
     // Same hitch class as HOME return: folder / keyboard / SGDB leave dump
     // focus onto the poster shelf and used to schedule streamer + hero
     // neighbour I/O together. Tight radius + deferred/paced preload first.
-    m_deferBackdropPreloadSec = std::max(m_deferBackdropPreloadSec, 2.0f);
-    m_returnPreloadPaceSec = std::max(m_returnPreloadPaceSec, 4.0f);
+    // Heavy app-exit return: longer hold — title teardown still thrashing SD.
+    const float deferSec = m_heavyAppExitReturn ? 3.5f : 2.0f;
+    const float paceSec = m_heavyAppExitReturn ? 6.0f : 4.0f;
+    m_deferBackdropPreloadSec = std::max(m_deferBackdropPreloadSec, deferSec);
+    m_returnPreloadPaceSec = std::max(m_returnPreloadPaceSec, paceSec);
     m_frameTapStatus.probe(0.f, 0.f);
-    if (m_frameTapStatus.viewerConnected())
+    if (m_frameTapStatus.viewerConnected()) {
         m_iconStreamer.startSoftLanding(2.0f, 2, 0.f, kFrameTapLightBrowseRadius);
-    else
+    } else if (m_heavyAppExitReturn) {
+        m_iconStreamer.startSoftLanding(4.0f, 1, 3.0f, 2);
+        DebugLog::log("[leave] heavy app-exit soft-land 4.0+3.0");
+    } else {
         m_iconStreamer.startSoftLanding(2.0f, 2, 1.75f, 3);
+    }
     if (m_steamGridDbBackdrop)
-        m_steamGridDbBackdrop->setPreloadMinInterval(0.45f);
+        m_steamGridDbBackdrop->setPreloadMinInterval(m_heavyAppExitReturn ? 0.70f : 0.45f);
 }
 
 void WiiUMenuApp::finishCloseFolder(std::uint32_t oldId, bool preserveEditMode) {
@@ -8320,8 +8334,13 @@ void WiiUMenuApp::buildGrid() {
     if (fastReturn) {
         // Application updates once before presenting its first frame. Two ticks
         // keep sidebar uploads off the pre-first-frame critical path.
-        m_deferredInitialAssetFrames = 2;
-        DebugLog::log("[init] return path: deferring initial icon/sidebar uploads");
+        // App-exit return: a few more frames — SD is often still busy.
+        m_deferredInitialAssetFrames = m_heavyAppExitReturn ? 5 : 2;
+        DebugLog::log("[init] return path: deferring initial icon/sidebar uploads "
+                      "frames=%d heavyExit=%d",
+                      m_deferredInitialAssetFrames, m_heavyAppExitReturn ? 1 : 0);
+        if (m_heavyAppExitReturn && m_grid && !leaveSplashActive())
+            paceShelfAfterOverlayClose();
     } else if (m_grid) {
         // Load textures for the initial visible page.
         int page = 0, pageSize = 1;
@@ -10547,6 +10566,17 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
         !(m_userSelect && m_userSelect->isActive())) {
         armHomeChordShortcut(HomeChordShortcut::ChangeView);
     }
+    // R3 legend: arm here (solo-tap settle in tick) so Ultrahand-style chords
+    // that include R3 never toggle show/hide — same grace as L3 orientation.
+    if (app().input().isDown(nxui::Button::RStick)
+        && !leaveSplashActive() && !m_lockViewActive
+        && !(m_controllerTest && m_controllerTest->isActive())
+        && !(m_heroCustomize && m_heroCustomize->isActive()
+            && m_heroCustomize->isAdjusting())
+        && !(m_launchAnim && m_launchAnim->isPlaying())
+        && !m_hintCapsules.empty()) {
+        armHomeChordShortcut(HomeChordShortcut::ActionHints);
+    }
     tickHomeChordShortcutGuards(dt);
     tickMemInventory(dt);
 
@@ -11173,20 +11203,6 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
             warmThemeShopScan();
     }
 
-    // R3 "Info": show / hide the legend (the Info chip itself always stays).
-    // Keyboard keeps Info so a dense shortcut row can be tucked away; Controller
-    // Test still blocks it (R3 is under test there).
-    if (app().input().isDown(nxui::Button::RStick) && !leaveSplashActive() && !m_lockViewActive
-        && !(m_controllerTest && m_controllerTest->isActive())
-        && !(m_heroCustomize && m_heroCustomize->isActive()
-            && m_heroCustomize->isAdjusting())
-        && !(m_launchAnim && m_launchAnim->isPlaying())
-        && !m_hintCapsules.empty()) {
-        m_config.actionHintsVisible = !m_config.actionHintsVisible;
-        m_config.save();
-        m_audio.playSfx(Sfx::Navigate);
-    }
-
     // Public HTTPS clock sync once per console boot (quiet; retry until online).
     if (m_config.webClockSyncEnabled && !m_webClockBootSyncStarted) {
         if (leaveSplashActive() || m_deferredInitialAssetFrames > 0) {
@@ -11441,6 +11457,16 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
                 m_launcher.setAppRunning(false);
                 m_launcher.setAppHasForeground(false);
                 m_launcher.setSuspendedTitleId(0);
+                m_launcher.clearTerminatePending();
+                // Soft-land after Close Software — menu stayed resident, but the
+                // closed title's teardown still fights icon/backdrop I/O.
+                m_heavyAppExitReturn = true;
+                m_deferBackdropPreloadSec = std::max(m_deferBackdropPreloadSec, 3.5f);
+                m_returnPreloadPaceSec = std::max(m_returnPreloadPaceSec, 6.0f);
+                if (m_grid)
+                    m_iconStreamer.startSoftLanding(4.0f, 1, 3.0f, 2);
+                if (m_steamGridDbBackdrop)
+                    m_steamGridDbBackdrop->setPreloadMinInterval(0.70f);
                 m_sysMsg.pushAction(SysAction::HomeButton);
                 break;
             case switchu::smi::MenuMessage::ApplicationSuspended:
@@ -11514,6 +11540,7 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
                 evaluateAutoTheme(true);
                 break;
             case switchu::smi::MenuMessage::OperationFailed:
+                m_launcher.clearTerminatePending();
                 if (m_dialog) {
                     char message[96]{};
                     std::snprintf(message, sizeof(message),
