@@ -87,7 +87,7 @@ void GameOptionsScreen::buildTabs() {
                     "Wrap this software as a gift on HOME again.")
             + "\n"
             + i18n.tr("game.rewrap_gift_shortcut",
-                      "Shortcut: Hold Start to rewrap.");
+                      "Shortcut: Hold Plus to rewrap.");
         rewrap.type = ItemType::Action;
         rewrap.onChange = [this](SettingItem&) {
             if (m_rewrapGiftCb)
