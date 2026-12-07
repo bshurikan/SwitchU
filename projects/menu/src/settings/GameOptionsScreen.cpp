@@ -81,9 +81,13 @@ void GameOptionsScreen::buildTabs() {
         SettingItem rewrap;
         rewrap.label = i18n.tr("game.rewrap_gift", "Rewrap gift");
         rewrap.buttonLabel = i18n.tr("button.rewrap", "Rewrap");
-        rewrap.description = i18n.tr(
-            "game.rewrap_gift_desc",
-            "Wrap this software as a gift on HOME again.");
+        // Two-line subtitle: what it does + Plus/Start hold shortcut.
+        rewrap.description =
+            i18n.tr("game.rewrap_gift_desc",
+                    "Wrap this software as a gift on HOME again.")
+            + "\n"
+            + i18n.tr("game.rewrap_gift_shortcut",
+                      "Shortcut: Hold Start to rewrap.");
         rewrap.type = ItemType::Action;
         rewrap.onChange = [this](SettingItem&) {
             if (m_rewrapGiftCb)
@@ -166,24 +170,6 @@ void GameOptionsScreen::buildTabs() {
         m_tabs.push_back(std::move(tile));
     }
 
-    Tab info;
-    info.name = i18n.tr("game.information", "Information");
-    info.glyph = TabGlyph::About;
-    SettingItem version;
-    version.label = i18n.tr("game.version", "Version");
-    version.type = ItemType::Info;
-    version.infoText = m_game.version;
-    info.items.push_back(std::move(version));
-
-    char id[17]{};
-    std::snprintf(id, sizeof(id), "%016lX", static_cast<unsigned long>(m_game.titleId));
-    SettingItem titleId;
-    titleId.label = i18n.tr("game.title_id", "Title ID");
-    titleId.type = ItemType::Info;
-    titleId.infoText = id;
-    info.items.push_back(std::move(titleId));
-    m_tabs.push_back(std::move(info));
-
     Tab artwork;
     artwork.name = "SteamGridDB";
     artwork.glyph = TabGlyph::SteamGridDb;
@@ -256,6 +242,25 @@ void GameOptionsScreen::buildTabs() {
                       "Applies to 1x1 and 2x2.",
                       ArtworkKind::SquareCover, m_game.hasSquareCoverArt);
     m_tabs.push_back(std::move(artwork));
+
+    // Information last — metadata after the everyday Data / Tile / SteamGridDB tabs.
+    Tab info;
+    info.name = i18n.tr("game.information", "Information");
+    info.glyph = TabGlyph::About;
+    SettingItem version;
+    version.label = i18n.tr("game.version", "Version");
+    version.type = ItemType::Info;
+    version.infoText = m_game.version;
+    info.items.push_back(std::move(version));
+
+    char id[17]{};
+    std::snprintf(id, sizeof(id), "%016lX", static_cast<unsigned long>(m_game.titleId));
+    SettingItem titleId;
+    titleId.label = i18n.tr("game.title_id", "Title ID");
+    titleId.type = ItemType::Info;
+    titleId.infoText = id;
+    info.items.push_back(std::move(titleId));
+    m_tabs.push_back(std::move(info));
 
     m_cachedTabContentWidgets.clear();
     m_cachedTabContentWidgets.resize(m_tabs.size());

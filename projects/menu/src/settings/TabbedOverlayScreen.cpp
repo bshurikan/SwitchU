@@ -791,10 +791,14 @@ float TabbedOverlayScreen::itemHeight(const SettingItem& item, float contentWidt
         return std::max(kLoadingHeight, contentRect().height - 4.f);
     }
 
+    // Tree children under a master toggle: shorter rows so more fit in view.
+    const bool compactChild = item.indentLevel > 0;
     // Choice rows need room for radio + wireframe beside the title stack.
-    float height = item.type == ItemType::Choice ? 78.f : kRowHeight;
+    float height = item.type == ItemType::Choice ? 78.f
+        : (compactChild ? 54.f : kRowHeight);
     const float trailingReserve = item.type == ItemType::Choice ? 148.f : 104.f;
-    const float labelWidth = std::max(1.f, contentWidth - trailingReserve);
+    const float labelWidth = std::max(1.f, contentWidth - trailingReserve
+        - static_cast<float>(std::max(0, item.indentLevel)) * 28.f);
     if (item.wrapLabel) {
         // Content card inset (36), card content inset (28), row inset (40).
         std::string key = wrapHeightCacheKey(m_font, item.label, labelWidth);
@@ -814,17 +818,22 @@ float TabbedOverlayScreen::itemHeight(const SettingItem& item, float contentWidt
         }
     }
     if (!item.description.empty()) {
-        // Title + subtitle need gap + vertical padding; allow up to two desc lines.
+        // Title + subtitle need gap + vertical padding.
+        // Compact children: one desc line; top-level: up to two.
         constexpr float kDescScale = 0.78f;
-        constexpr float kDescGap = 6.f;
-        constexpr float kTextPadY = 6.f;
+        constexpr float kDescGap = 4.f;
+        const float textPadY = compactChild ? 4.f : 6.f;
+        const float chromePad = compactChild ? 16.f : 28.f;
         nxui::Label dprobe(item.description);
         if (m_smallFont) dprobe.setFont(m_smallFont);
         dprobe.setScale(kDescScale);
-        dprobe.setMultiline(true);
+        dprobe.setMultiline(!compactChild);
         dprobe.setLineSpacing(1.15f);
-        float descH = dprobe.measureWrappedText(labelWidth).y;
-        if (m_smallFont) {
+        float descH = compactChild
+            ? (m_smallFont ? m_smallFont->measure("Ag").y * kDescScale
+                           : dprobe.measureText().y)
+            : dprobe.measureWrappedText(labelWidth).y;
+        if (!compactChild && m_smallFont) {
             const float lineH = m_smallFont->measure("Ag").y * kDescScale;
             descH = std::min(descH, lineH + lineH * 1.15f);
         }
@@ -838,7 +847,7 @@ float TabbedOverlayScreen::itemHeight(const SettingItem& item, float contentWidt
         } else if (m_font) {
             labelH = m_font->measure(item.label).y * 0.94f;
         }
-        height = std::max(height, labelH + kDescGap + descH + kTextPadY * 2.f + 28.f);
+        height = std::max(height, labelH + kDescGap + descH + textPadY * 2.f + chromePad);
     }
     return height + std::max(0.f, item.extraHeight);
 }

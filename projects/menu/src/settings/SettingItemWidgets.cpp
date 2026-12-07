@@ -356,13 +356,18 @@ protected:
         m_right->setRect(rightRect);
 
         if (m_cachedShowDesc && smallFont()) {
-            const std::string fitted = fitTextToTwoLines(
-                smallFont(), m_item.description, leftRect.width);
+            // Indented tree children stay one line so more options fit on screen.
+            const std::string fitted = (m_item.indentLevel > 0)
+                ? fitTextToWidth(smallFont(), m_item.description, kDescScale,
+                                 std::max(1.f, leftRect.width))
+                : fitTextToTwoLines(smallFont(), m_item.description, leftRect.width);
             if (fitted != m_displayedDescription) {
                 m_displayedDescription = fitted;
                 m_desc->setText(m_displayedDescription);
             }
-            m_descMeasure = m_desc->measureWrappedText(std::max(1.f, leftRect.width));
+            m_descMeasure = (m_item.indentLevel > 0)
+                ? m_desc->measureText()
+                : m_desc->measureWrappedText(std::max(1.f, leftRect.width));
         }
 
         if (m_item.wrapLabel)

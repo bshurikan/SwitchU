@@ -608,6 +608,7 @@
     "move_prefix": "Move: ",
     "rewrap_gift": "Rewrap gift",
     "rewrap_gift_desc": "Wrap this software as a gift on HOME again.",
+    "rewrap_gift_shortcut": "Shortcut: Hold Start to rewrap.",
     "version": "Version",
     "version_unknown": "Unknown",
     "publisher_unknown": "Unknown publisher",
