@@ -3,7 +3,9 @@
     "auto": "Auto",
     "na": "N/A",
     "active": "Active",
-    "disabled": "Disabled"
+    "disabled": "Disabled",
+    "selected": "Selected",
+    "not_selected": "Not selected"
   },
   "accessibility": {
     "speech": {
@@ -41,6 +43,7 @@
       "toggle": "toggle",
       "slider": "slider",
       "selector": "selector",
+      "choice": "option",
       "progress": "progress",
       "info": "information",
       "section": "section",
@@ -73,6 +76,7 @@
       "list_prefix": "List",
       "list_actions": "Up and down to choose. A to confirm. B to close the list.",
       "toggle_actions": "A to change. Left to return to tabs.",
+      "choice_actions": "A to select. Left to return to tabs.",
       "slider_actions": "Left or right to adjust. B to return to tabs.",
       "selector_actions": "A or right to open the list. B to return to tabs.",
       "action_actions": "A to run the action. B to return to tabs.",
@@ -588,8 +592,13 @@
     "set_default": "Set as default"
   },
   "game": {
-    "tile_size": "Tile size",
+    "tile_size": "Tile Size",
     "tile_size_desc": "Changes the size of this game on the grid.",
+    "tile_size_1x1_desc": "Square · icon or cover",
+    "tile_size_2x1_desc": "Wide · Poster wide",
+    "tile_size_4x2_desc": "Large wide · Poster wide",
+    "tile_size_2x2_desc": "Large square · icon or cover",
+    "tile_size_2x3_desc": "Tall · Poster",
     "options": "Software Options",
     "data_management": "Data Management",
     "information": "Information",
@@ -714,8 +723,13 @@
     "customize_hero_desc": "Crop and pan this folder's hero.",
     "override_title_heroes": "Override Title Heroes",
     "override_title_heroes_desc": "Use folders hero for all folder items.",
-    "tile_size": "Tile size",
+    "tile_size": "Tile Size",
     "tile_size_desc": "Change folder tile size on HOME.",
+    "tile_size_1x1_desc": "Square · icon or cover",
+    "tile_size_2x1_desc": "Wide · Poster wide",
+    "tile_size_4x2_desc": "Large wide · Poster wide",
+    "tile_size_2x2_desc": "Large square · icon or cover",
+    "tile_size_2x3_desc": "Tall · Poster",
     "steamgriddb": "SteamGridDB"
   },
   "add": {

@@ -20,6 +20,7 @@ std::string itemTypeName(TabbedOverlayScreen::ItemType type) {
         case TabbedOverlayScreen::ItemType::Toggle: return i18n.tr("accessibility.roles.toggle", "toggle");
         case TabbedOverlayScreen::ItemType::Slider: return i18n.tr("accessibility.roles.slider", "slider");
         case TabbedOverlayScreen::ItemType::Selector: return i18n.tr("accessibility.roles.selector", "selector");
+        case TabbedOverlayScreen::ItemType::Choice: return i18n.tr("accessibility.roles.choice", "option");
         case TabbedOverlayScreen::ItemType::Action: return i18n.tr("accessibility.roles.button", "button");
         case TabbedOverlayScreen::ItemType::Progress: return i18n.tr("accessibility.roles.progress", "progress");
         case TabbedOverlayScreen::ItemType::Info:
@@ -38,6 +39,10 @@ std::string itemValueText(const TabbedOverlayScreen::SettingItem& item) {
             return item.boolVal
                 ? i18n.tr("common.active", "Active")
                 : i18n.tr("common.disabled", "Disabled");
+        case TabbedOverlayScreen::ItemType::Choice:
+            return item.boolVal
+                ? i18n.tr("common.selected", "Selected")
+                : i18n.tr("common.not_selected", "Not selected");
         case TabbedOverlayScreen::ItemType::Slider: {
             if (!item.infoText.empty())
                 return item.infoText;
@@ -70,6 +75,8 @@ std::string itemActionText(const TabbedOverlayScreen::SettingItem& item) {
     switch (item.type) {
         case TabbedOverlayScreen::ItemType::Toggle:
             return i18n.tr("accessibility.settings.toggle_actions", "A to change. Left to return to tabs.");
+        case TabbedOverlayScreen::ItemType::Choice:
+            return i18n.tr("accessibility.settings.choice_actions", "A to select. Left to return to tabs.");
         case TabbedOverlayScreen::ItemType::Slider:
             return i18n.tr("accessibility.settings.slider_actions", "Left or right to adjust. B to return to tabs.");
         case TabbedOverlayScreen::ItemType::Selector:
@@ -309,6 +316,24 @@ void TabbedOverlayScreen::onPressA() {
         item.boolVal = !item.boolVal;
         if (item.onChange) item.onChange(item);
         if (m_toggleSfxCb && !item.suppressToggleSfx) m_toggleSfxCb(item.boolVal);
+        announceCurrentFocus();
+    } else if (item.type == ItemType::Choice) {
+        const bool already = item.boolVal;
+        item.boolVal = true;
+        if (!item.choiceGroup.empty()) {
+            for (auto& other : items) {
+                if (&other == &item)
+                    continue;
+                if (other.type == ItemType::Choice
+                    && other.choiceGroup == item.choiceGroup)
+                    other.boolVal = false;
+            }
+        }
+        if (item.onChange) item.onChange(item);
+        if (!already) {
+            if (m_toggleSfxCb && !item.suppressToggleSfx) m_toggleSfxCb(true);
+            else if (m_activateSfxCb) m_activateSfxCb();
+        }
         announceCurrentFocus();
     } else if (item.type == ItemType::Selector) {
         openDropdown(rawIdx);
@@ -1212,7 +1237,8 @@ void TabbedOverlayScreen::handleTouch(nxui::Input& input) {
                             item.anim01 = item.boolVal ? 1.f : 0.f;
                             if (item.onChange) item.onChange(item);
                             if (m_toggleSfxCb && !item.suppressToggleSfx) m_toggleSfxCb(item.boolVal);
-                        } else if (item.type == ItemType::Selector) {
+                        } else if (item.type == ItemType::Choice
+                                   || item.type == ItemType::Selector) {
                             onPressA();
                         } else if (item.type == ItemType::Action) {
                             if (item.hasSecondaryAction()
@@ -1407,7 +1433,7 @@ void TabbedOverlayScreen::onContentUpdate(float dt) {
     if (m_tabIndex >= 0 && m_tabIndex < (int)m_tabs.size()) {
         auto& items = m_tabs[m_tabIndex].items;
         for (auto& item : items) {
-            if (item.type == ItemType::Toggle) {
+            if (item.type == ItemType::Toggle || item.type == ItemType::Choice) {
                 float target = item.boolVal ? 1.f : 0.f;
                 item.anim01 += (target - item.anim01) * std::min(1.f, dt * 14.f);
                 if (std::abs(target - item.anim01) < 0.0015f)

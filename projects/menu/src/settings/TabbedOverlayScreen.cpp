@@ -348,6 +348,7 @@ std::uint32_t TabbedOverlayScreen::tabGlyphCodepoint(TabGlyph glyph) {
     case TabGlyph::Sounds:        return 0xE3A1; // music_note
     case TabGlyph::Interface:     return 0xE871; // dashboard
     case TabGlyph::LockScreen:    return 0xE897; // lock
+    case TabGlyph::TileSize:      return 0xE8E9; // view_agenda (two stacked wide tiles)
     case TabGlyph::None:
     default:                      return 0;
     }
@@ -480,6 +481,16 @@ void TabbedOverlayScreen::drawTabGlyph(nxui::Renderer& ren,
                 }, color, 1.2f * s);
             }
         }
+        break;
+    }
+    case Glyph::TileSize: {
+        // Two stacked wide tiles (view_agenda silhouette).
+        const float w = 16.f * s;
+        const float h = 5.2f * s;
+        const float gap = 2.2f * s;
+        ren.drawRoundedRect({c.x - w * 0.5f, c.y - h - gap * 0.5f, w, h}, color, 1.4f * s);
+        ren.drawRoundedRect({c.x - w * 0.5f, c.y + gap * 0.5f, w, h},
+                            color.withAlpha(color.a * 0.78f), 1.4f * s);
         break;
     }
     case Glyph::Controllers: {
@@ -780,8 +791,10 @@ float TabbedOverlayScreen::itemHeight(const SettingItem& item, float contentWidt
         return std::max(kLoadingHeight, contentRect().height - 4.f);
     }
 
-    float height = kRowHeight;
-    const float labelWidth = std::max(1.f, contentWidth - 104.f);
+    // Choice rows need room for radio + wireframe beside the title stack.
+    float height = item.type == ItemType::Choice ? 78.f : kRowHeight;
+    const float trailingReserve = item.type == ItemType::Choice ? 148.f : 104.f;
+    const float labelWidth = std::max(1.f, contentWidth - trailingReserve);
     if (item.wrapLabel) {
         // Content card inset (36), card content inset (28), row inset (40).
         std::string key = wrapHeightCacheKey(m_font, item.label, labelWidth);
@@ -793,7 +806,7 @@ float TabbedOverlayScreen::itemHeight(const SettingItem& item, float contentWidt
             if (m_font) probe.setFont(m_font);
             probe.setScale(0.94f);
             probe.setMultiline(true);
-            height = std::max(kRowHeight, probe.measureWrappedText(labelWidth).y + 34.f);
+            height = std::max(height, probe.measureWrappedText(labelWidth).y + 34.f);
 
             if (g_wrapHeightCache.size() >= kWrapHeightCacheLimit)
                 g_wrapHeightCache.clear();

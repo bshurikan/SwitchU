@@ -77,25 +77,6 @@ void GameOptionsScreen::buildTabs() {
         data.items.push_back(std::move(move));
     }
 
-    if (m_game.canResize) {
-        SettingItem size;
-        size.label = i18n.tr("game.tile_size", "Tile size");
-        size.description = i18n.tr(
-            "game.tile_size_desc", "Changes the size of this game on the grid.");
-        size.type = ItemType::Selector;
-        // ASCII "x" avoids mojibake if the source encoding is wrong.
-        // 1x2 dropped — cell aspect (~1:2) can't match poster (2:3); use 2x3.
-        // 3x2 dropped — SGDB "Poster wide" (460x215) crops badly in a 3x2 cell.
-        // 4x2 kept — same 2:1 aspect as 2x1 (larger twin; Hero / Poster wide).
-        size.options = {"1x1", "2x1", "4x2", "2x2", "2x3"};
-        size.intVal = std::clamp(m_game.sizeIndex, 0, 4);
-        size.onChange = [this](SettingItem& self) {
-            m_game.sizeIndex = std::clamp(self.intVal, 0, 4);
-            if (m_resizeCb) m_resizeCb(m_game.sizeIndex);
-        };
-        data.items.push_back(std::move(size));
-    }
-
     if (m_game.suspended) {
         SettingItem close;
         close.label = i18n.tr("game.close_title", "Close software");
@@ -123,6 +104,52 @@ void GameOptionsScreen::buildTabs() {
     erase.onChange = [this](SettingItem&) { if (m_deleteSoftwareCb) m_deleteSoftwareCb(); };
     data.items.push_back(std::move(erase));
     m_tabs.push_back(std::move(data));
+
+    if (m_game.canResize) {
+        Tab tile;
+        tile.name = i18n.tr("game.tile_size", "Tile Size");
+        tile.glyph = TabGlyph::TileSize;
+
+        // ASCII "x" avoids mojibake if the source encoding is wrong.
+        // 1x2 dropped — cell aspect (~1:2) can't match poster (2:3); use 2x3.
+        // 3x2 dropped — SGDB "Poster wide" (460x215) crops badly in a 3x2 cell.
+        // 4x2 kept — same 2:1 aspect as 2x1 (larger twin; Hero / Poster wide).
+        struct TileChoice {
+            const char* label;
+            const char* descKey;
+            const char* desc;
+            int cols;
+            int rows;
+        };
+        const TileChoice choices[] = {
+            {"1x1", "game.tile_size_1x1_desc", "Square · icon or cover", 1, 1},
+            {"2x1", "game.tile_size_2x1_desc", "Wide · Poster wide", 2, 1},
+            {"4x2", "game.tile_size_4x2_desc", "Large wide · Poster wide", 4, 2},
+            {"2x2", "game.tile_size_2x2_desc", "Large square · icon or cover", 2, 2},
+            {"2x3", "game.tile_size_2x3_desc", "Tall · Poster", 2, 3},
+        };
+        const int selected = std::clamp(m_game.sizeIndex, 0, 4);
+        for (int i = 0; i < 5; ++i) {
+            SettingItem choice;
+            choice.type = ItemType::Choice;
+            choice.choiceGroup = "tile_size";
+            choice.label = choices[i].label;
+            choice.description = i18n.tr(choices[i].descKey, choices[i].desc);
+            choice.intVal = i;
+            choice.boolVal = (i == selected);
+            choice.anim01 = choice.boolVal ? 1.f : 0.f;
+            choice.previewSpanCols = choices[i].cols;
+            choice.previewSpanRows = choices[i].rows;
+            choice.previewGridCols = 4;
+            choice.previewGridRows = 3;
+            choice.onChange = [this](SettingItem& self) {
+                m_game.sizeIndex = std::clamp(self.intVal, 0, 4);
+                if (m_resizeCb) m_resizeCb(m_game.sizeIndex);
+            };
+            tile.items.push_back(std::move(choice));
+        }
+        m_tabs.push_back(std::move(tile));
+    }
 
     Tab info;
     info.name = i18n.tr("game.information", "Information");
