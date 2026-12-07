@@ -1294,8 +1294,15 @@ protected:
     float preferredRightWidth(float rowWidth) const override {
         if (!m_item.secondaryButtonLabel.empty())
             return std::max(180.f, std::min(220.f, rowWidth * 0.40f));
-        // Compact action chip — Theme Shop header width family (~128).
-        return std::min(128.f, std::max(100.f, rowWidth * 0.22f));
+        // Room for the chip label + Theme Shop-style horizontal padding.
+        constexpr float kLabelPadX = 12.f;
+        constexpr float kBtnMinW = 100.f;
+        constexpr float kBtnMaxW = 220.f;
+        float textW = 96.f;
+        if (nxui::Font* f = smallFont())
+            textW = f->measure(m_item.effectiveButtonLabel()).x * 0.78f;
+        return std::clamp(textW + kLabelPadX * 2.f, kBtnMinW,
+                          std::min(kBtnMaxW, std::max(kBtnMinW, rowWidth * 0.42f)));
     }
 
     void syncRight(const nxui::Rect& rightRect) override {
@@ -1326,12 +1333,17 @@ protected:
         m_secondaryLabel->setVisible(hasSecondary);
 
         // Cap height to Theme Shop chips — never grow with two-line descriptions.
+        // Width follows the label (+ padding) so long chips like Automatic Theme fit.
         constexpr float kBtnH = 46.f;
-        constexpr float kBtnMaxW = 128.f;
+        constexpr float kLabelPadX = 12.f;
+        constexpr float kBtnMinW = 88.f;
+        constexpr float kBtnMaxW = 220.f;
         float btnH = kBtnH;
-        float primaryW = std::min(kBtnMaxW,
-            std::max(88.f, std::min(rightRect.width * (hasSecondary ? 0.58f : 1.f),
-                                    rect().width * 0.22f)));
+        float textW = kBtnMinW - kLabelPadX * 2.f;
+        if (rowSmallFont)
+            textW = rowSmallFont->measure(buttonText).x * 0.78f;
+        float primaryW = std::clamp(textW + kLabelPadX * 2.f, kBtnMinW,
+            std::min(kBtnMaxW, rightRect.width * (hasSecondary ? 0.58f : 1.f)));
         float secondaryW = hasSecondary ? std::max(44.f, std::min(56.f, rightRect.width * 0.20f)) : 0.f;
         constexpr float kBtnGap = 8.f;
         float totalW = primaryW + (hasSecondary ? secondaryW + kBtnGap : 0.f);
