@@ -1999,6 +1999,112 @@ void WiiUMenuApp::openFocusedSelectionProperties() {
 #endif
 }
 
+void WiiUMenuApp::showTileHoldContextMenu() {
+#ifdef SWITCHU_MENU
+    if (!m_contextMenu || m_editMode)
+        return;
+    if (m_navigator.route() != switchu::navigation::Route::Home ||
+        (m_contextMenu && m_contextMenu->isActive()) ||
+        (m_dialog && m_dialog->isActive()) ||
+        (m_quickSettings && m_quickSettings->isActive()) ||
+        (m_textEntry && m_textEntry->isActive()) ||
+        (m_settings && m_settings->isActive()) ||
+        (m_themeShop && m_themeShop->isActive()) ||
+        (m_gameOptions && m_gameOptions->isActive()) ||
+        (m_folderOptions && m_folderOptions->isActive()) ||
+        (m_controllerTest && m_controllerTest->isActive()) ||
+        (m_profileCarousel && m_profileCarousel->isActive()) ||
+        (m_userSelect && m_userSelect->isActive()))
+        return;
+
+    auto* current = focusManager().current();
+    if (!current || current->tag() != "glossy_icon" || !m_grid)
+        return;
+
+    auto* icon = static_cast<GlossyIcon*>(current);
+    const auto& icons = m_grid->allIcons();
+    const auto found = std::find_if(
+        icons.begin(), icons.end(),
+        [icon](const auto& candidate) { return candidate.get() == icon; });
+    const int index = found == icons.end()
+        ? -1 : static_cast<int>(std::distance(icons.begin(), found));
+    if (index < 0 || index >= m_model.count())
+        return;
+
+    const auto& entry = m_model.at(index);
+    const nxui::Rect anchor = icon->focusRect();
+
+    // Empty slot: existing Add popup (folder / widget).
+    if (entry.titleId == 0 || entry.kind == GridEntryKind::Empty) {
+        if (m_openFolderId == 0)
+            showAddContextMenu(index, anchor);
+        return;
+    }
+
+    auto& i18n = nxui::I18n::instance();
+    m_contextMenuReturnFocus = current;
+
+    const bool canMove = isEditableIcon(icon);
+    std::vector<ContextMenu::Item> items;
+
+    if (canMove) {
+        items.push_back({
+            i18n.tr("hint.move", "Move"),
+            [this]() {
+                if (m_contextMenu)
+                    m_contextMenu->hide();
+                enterEditMode();
+                m_audio.playSfx(Sfx::Activate);
+            },
+        });
+    }
+
+    if (entry.isFolder()) {
+        const std::uint32_t folderId = entry.folderId;
+        items.push_back({
+            i18n.tr("hint.options", "Options"),
+            [this, folderId]() {
+                if (m_contextMenu)
+                    m_contextMenu->hide();
+                showFolderContextMenu(folderId);
+            },
+        });
+        m_contextMenu->show(anchor, icon->title(), std::move(items));
+    } else if (entry.isWidget()) {
+        const std::uint32_t widgetId = entry.widgetId;
+        const int slot = index;
+        items.push_back({
+            i18n.tr("hint.options", "Options"),
+            [this, widgetId, slot, anchor]() {
+                if (m_contextMenu)
+                    m_contextMenu->hide();
+                showWidgetOptionsMenu(widgetId, slot, anchor);
+            },
+        });
+        m_contextMenu->show(anchor, icon->title(), std::move(items));
+    } else if (entry.isApplication()) {
+        const bool gifted = m_giftStore.isGifted(icon->titleId());
+        items.push_back({
+            i18n.tr("hint.options", "Options"),
+            [this, icon, gifted]() {
+                if (m_contextMenu)
+                    m_contextMenu->hide();
+                if (gifted)
+                    showGiftOptionsDialog(icon);
+                else
+                    showGameContextMenu(icon);
+            },
+        });
+        m_contextMenu->show(anchor, icon->title(), std::move(items));
+    } else {
+        return;
+    }
+
+    m_audio.playSfx(Sfx::ModalShow);
+    focusManager().setFocus(m_contextMenu.get());
+#endif
+}
+
 void WiiUMenuApp::tickHomeChordShortcutGuards(float dt) {
     auto& input = app().input();
 
@@ -2941,6 +3047,19 @@ void WiiUMenuApp::handleTouch() {
         m_touchBattery = false;
         m_touchLayoutFlip = false;
         m_touchOrientationBtn = false;
+        m_touchHintInfo = false;
+        m_touchLongPressOpenedMenu = false;
+        // Legend Info chip (bottom-right when expanded; alone when hidden).
+        if (m_hintInfoHitRect.width > 1.f && m_hintInfoHitRect.contains(tx, ty)
+            && !leaveSplashActive() && !m_lockViewActive
+            && !(m_controllerTest && m_controllerTest->isActive())
+            && !(m_heroCustomize && m_heroCustomize->isActive()
+                && m_heroCustomize->isAdjusting())
+            && !(m_launchAnim && m_launchAnim->isPlaying())) {
+            m_touchHintInfo = true;
+            m_touchHitIndex = -1;
+            return;
+        }
         if (m_arrowAnimLeft.show > 0.5f && pageArrowRect(true).expanded(12.f).contains(tx, ty)) {
             m_touchArrowLeft = true;
             m_touchHitIndex = -1;
@@ -2982,25 +3101,47 @@ void WiiUMenuApp::handleTouch() {
         }
 
         m_touchProfileLock = hitProfileLock(tx, ty);
-        m_touchProfileLockWasFocused = m_touchProfileLock &&
-            focusManager().current() == m_profileLock.get();
         if (m_touchProfileLock) {
             m_touchHitIndex = -1;
             m_touchOnFocused = false;
             m_touchEditDragActive = false;
             m_editGhostTouchFollow = false;
+            m_touchLongPressOpenedMenu = false;
             return;
         }
 
         int hit = m_grid->hitTest(tx, ty);
         m_touchHitIndex = hit;
         m_touchOnFocused = false;
+        m_touchLongPressOpenedMenu = false;
         m_touchEditDragActive = false;
         m_editGhostTouchFollow = false;
         if (hit >= 0) {
             auto icons = m_grid->pageIcons();
             if (hit < (int)icons.size())
                 m_touchOnFocused = (icons[hit] == focusManager().current());
+        }
+        // Move mode: touching the held tile picks it up for drag. Tap elsewhere
+        // (on touchUp) cancels — there is no longer a hold-to-enter-drag path.
+        if (m_editMode && m_grid && hit >= 0 && m_editHeldTitleId != 0) {
+            const int global = m_grid->isDynamicLine()
+                ? hit
+                : m_grid->currentPage() * m_grid->iconsPerPage() + hit;
+            const bool onHeld =
+                global == m_editSourceIndex ||
+                (global >= 0 && global < m_model.count() &&
+                 m_model.at(global).titleId == m_editHeldTitleId);
+            if (onHeld) {
+                m_touchEditDragActive = true;
+                m_editGhostTouchFollow = true;
+                m_editGhostTouchPos = {tx, ty};
+                if (m_editGhostIcon) {
+                    m_editGhostTargetRect = m_grid->gridSpanRect(
+                        m_editSourceIndex >= 0 ? m_editSourceIndex : global,
+                        m_editGhostIcon->gridSpanColumns(),
+                        m_editGhostIcon->gridSpanRows());
+                }
+            }
         }
     }
 
@@ -3047,25 +3188,23 @@ void WiiUMenuApp::handleTouch() {
         float dx = input.touchDeltaX();
         float dy = input.touchDeltaY();
 
+        // Hold on a tile → Plus-style options (Move / Close / Settings / …).
+        // Raw hold-to-drag was touch-hostile; Move stays in the options menu.
         if (!m_editMode
+            && !m_touchLongPressOpenedMenu
             && !(m_grid && m_grid->isLineDragActive())
             && std::abs(dx) <= kLongPressMoveThreshold
             && std::abs(dy) <= kLongPressMoveThreshold
             && input.touchDuration() >= kLongPressThreshold)
         {
-            if (auto* icon = focusTouchedIcon(m_touchHitIndex)) {
-                enterEditMode();
-                if (m_editMode) {
-                    m_touchEditDragActive = true;
-                    m_editGhostTouchFollow = true;
-                    m_editGhostTouchPos = {input.touchX(), input.touchY()};
-                    m_audio.playSfx(Sfx::Activate);
-                    m_editGhostTargetRect = m_grid->gridSpanRect(
-                        m_editTargetIndex,
-                        m_editGhostIcon->gridSpanColumns(),
-                        m_editGhostIcon->gridSpanRows());
-                }
-            }
+            // focusTouchedIcon focuses empty slots too (returns null only when
+            // the hit is not editable for drag); the hold menu still needs focus.
+            (void)focusTouchedIcon(m_touchHitIndex);
+            showTileHoldContextMenu();
+            m_touchLongPressOpenedMenu = true;
+            m_touchHitIndex = -1;
+            m_touchEditDragActive = false;
+            m_editGhostTouchFollow = false;
         }
 
         if (m_editMode && m_touchEditDragActive) {
@@ -3073,6 +3212,22 @@ void WiiUMenuApp::handleTouch() {
             // tracked so the drop target and cursor update as before.
             m_editGhostTouchFollow = true;
             m_editGhostTouchPos = {input.touchX(), input.touchY()};
+            // Drag to the outside perimeter while in a folder = B (leave folder,
+            // keep Move). Matches tap-outside dismiss, but preserves the grab.
+            if (m_openFolderId != 0 && m_grid &&
+                !m_grid->contentRect().contains(input.touchX(), input.touchY()) &&
+                !(m_layoutFlip && m_layoutFlip->isVisible()
+                  && m_layoutFlip->hitTest(input.touchX(), input.touchY())) &&
+                !(m_orientationBtn && m_orientationBtn->isVisible()
+                  && m_orientationBtn->hitTest(input.touchX(), input.touchY())) &&
+                !(m_battery && m_battery->isVisible()
+                  && m_battery->hitTest(input.touchX(), input.touchY()))) {
+                closeFolder(true);
+                // Keep dragging on the root grid after the folder collapses.
+                m_touchEditDragActive = true;
+                m_editGhostTouchFollow = true;
+                m_editGhostTouchPos = {input.touchX(), input.touchY()};
+            }
             // While the grid swaps to the folder opened by the hover timer the
             // hits still belong to the root model, so skip slot tracking until
             // the folder model is live.
@@ -3086,11 +3241,33 @@ void WiiUMenuApp::handleTouch() {
     }
 
     if (input.touchUp()) {
+        if (m_touchLongPressOpenedMenu) {
+            m_touchLongPressOpenedMenu = false;
+            m_touchHitIndex = -1;
+            m_touchEditDragActive = false;
+            return;
+        }
+
         if (m_touchDeletePage) {
             m_touchDeletePage = false;
             if (deletePageAvailable() &&
                 deletePageButtonRect().expanded(10.f).contains(input.touchX(), input.touchY()))
                 showDeletePageDialog();
+            return;
+        }
+
+        if (m_touchHintInfo) {
+            m_touchHintInfo = false;
+            float dx = input.touchDeltaX();
+            float dy = input.touchDeltaY();
+            if (std::abs(dx) < 20.f && std::abs(dy) < 20.f
+                && m_hintInfoHitRect.width > 1.f
+                && m_hintInfoHitRect.contains(input.touchX(), input.touchY())
+                && !m_hintCapsules.empty()) {
+                m_config.actionHintsVisible = !m_config.actionHintsVisible;
+                m_config.save();
+                m_audio.playSfx(Sfx::Navigate);
+            }
             return;
         }
 
@@ -3130,17 +3307,9 @@ void WiiUMenuApp::handleTouch() {
         }
 
         if (m_touchProfileLock) {
-            float dx = input.touchDeltaX();
-            float dy = input.touchDeltaY();
+            // Claimed so grid swipe / folder dismiss do not steal the tap.
+            // FocusManager activates on first touch (activateOnFirstTouch).
             m_touchProfileLock = false;
-            if (std::abs(dx) < 20.f && std::abs(dy) < 20.f &&
-                hitProfileLock(input.touchX(), input.touchY()))
-            {
-                focusManager().setFocus(m_profileLock.get());
-                if (!m_touchProfileLockWasFocused)
-                    m_profileLock->activate();
-            }
-            m_touchProfileLockWasFocused = false;
             return;
         }
 
@@ -3161,6 +3330,37 @@ void WiiUMenuApp::handleTouch() {
             m_editDragFolderHold = 0.f;
             m_editDragFolderOpenWait = 0.f;
             return;
+        }
+
+        // Move mode, no drag: tap outside the held tile cancels (B equivalent).
+        if (m_editMode) {
+            float edx = input.touchDeltaX();
+            float edy = input.touchDeltaY();
+            if (std::abs(edx) < 20.f && std::abs(edy) < 20.f) {
+                bool onHeld = false;
+                if (m_grid && m_editHeldTitleId != 0) {
+                    const int hitNow =
+                        m_grid->hitTest(input.touchX(), input.touchY());
+                    if (hitNow >= 0) {
+                        const int global = m_grid->isDynamicLine()
+                            ? hitNow
+                            : m_grid->currentPage() * m_grid->iconsPerPage()
+                                  + hitNow;
+                        onHeld =
+                            global == m_editSourceIndex ||
+                            (global >= 0 && global < m_model.count() &&
+                             m_model.at(global).titleId == m_editHeldTitleId);
+                    }
+                }
+                if (!onHeld) {
+                    exitEditMode();
+                    m_audio.playSfx(Sfx::ModalHide);
+                    m_touchHitIndex = -1;
+                    m_touchEditDragActive = false;
+                    m_editGhostTouchFollow = false;
+                    return;
+                }
+            }
         }
 
         if (m_grid && m_grid->isLineDragActive()) {

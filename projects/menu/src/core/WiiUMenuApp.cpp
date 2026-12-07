@@ -12170,6 +12170,7 @@ void WiiUMenuApp::syncHintCapsules(float dt) {
 
 void WiiUMenuApp::renderActionHintBar(nxui::Renderer& ren) {
     const int count = (int)m_hintCapsules.size();
+    m_hintInfoHitRect = {};
     if (count <= 0)
         return;
 
@@ -12197,6 +12198,7 @@ void WiiUMenuApp::renderActionHintBar(nxui::Renderer& ren) {
                                        nxui::Button::X, nxui::Button::Y, nxui::Button::A,
                                        nxui::Button::B, nxui::Button::RStick};
     const std::string dpad = dpadGlyph();
+    const std::string infoGlyph = buttonGlyph(nxui::Button::RStick);
     auto startsWith = [](const std::string& s, const std::string& g) {
         return !g.empty() && s.compare(0, g.size(), g) == 0;
     };
@@ -12269,6 +12271,10 @@ void WiiUMenuApp::renderActionHintBar(nxui::Renderer& ren) {
                      m_homeChrome.textPrimary.withAlpha(0.92f * reveal * swap),
                      kHintTextScale);
         ren.popClipRect();
+
+        // Touch target for legend show/hide (R3 Info stays when the rest hides).
+        if (startsWith(c.icon, infoGlyph))
+            m_hintInfoHitRect = cap.expanded(10.f);
     };
 
     float fullRowW = 0.f;

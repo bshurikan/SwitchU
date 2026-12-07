@@ -212,6 +212,8 @@ private:
     void syncFolderHeader();
     void createFolder(int targetSlot = -1);
     void showAddContextMenu(int targetSlot, const nxui::Rect& anchor);
+    // Touch hold on a HOME tile: compact popup (Move / Options), not full screens.
+    void showTileHoldContextMenu();
     void showWidgetTypeMenu(int targetSlot, const nxui::Rect& anchor);
     void showWidgetSizeMenu(int targetSlot, const nxui::Rect& anchor,
                             switchu::widgets::WidgetType type);
@@ -376,6 +378,9 @@ private:
     bool m_touchBattery = false;
     bool m_touchLayoutFlip = false;
     bool m_touchOrientationBtn = false;
+    bool m_touchHintInfo = false;
+    // Last-drawn R3 Info chip (empty if legend omitted this frame).
+    nxui::Rect m_hintInfoHitRect{};
 
     nxui::Rect pageArrowRect(bool left);
     nxui::Rect deletePageButtonRect() const;
@@ -1110,7 +1115,8 @@ private:
     bool m_touchOnFocused    = false;
     bool m_touchEditDragActive = false;
     bool m_touchProfileLock = false;
-    bool m_touchProfileLockWasFocused = false;
+    // Hold-on-tile opened Plus-style options; ignore the matching touchUp.
+    bool m_touchLongPressOpenedMenu = false;
     int  m_deferredRefreshFrames = 0;
     bool m_refreshQueued         = false;
     int  m_refreshCooldownFrames = 0;
