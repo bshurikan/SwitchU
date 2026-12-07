@@ -106,6 +106,7 @@ void LockAuthOverlay::beginUnlock(Mode mode, bool resumeIntent) {
     m_enrollFirst.clear();
     m_pinLen = m_store ? m_store->pinLength() : kDefaultPinLength;
     m_waitRelease = true;
+    m_suppressOpenTouch = true;
     m_padFocus = 4;
     m_patternFocus = 4;
     m_kbRow = 0;
@@ -123,6 +124,7 @@ void LockAuthOverlay::beginEnroll(Mode mode) {
     m_enrollFirst.clear();
     m_pinLen = kDefaultPinLength;
     m_waitRelease = true;
+    m_suppressOpenTouch = true;
     m_padFocus = 4;
     m_patternFocus = 4;
     m_kbRow = 0;
@@ -140,6 +142,7 @@ void LockAuthOverlay::beginVerify(Mode mode) {
     m_enrollFirst.clear();
     m_pinLen = m_store ? m_store->pinLength() : kDefaultPinLength;
     m_waitRelease = true;
+    m_suppressOpenTouch = true;
     m_padFocus = 4;
     m_patternFocus = 4;
     m_kbRow = 0;
@@ -448,24 +451,34 @@ int LockAuthOverlay::hitPatternCell(float x, float y) const {
 void LockAuthOverlay::handleInput(nxui::Input& input) {
     if (!m_active) return;
 
-    // Drop the press that opened us (Theme Shop A / Lock Unlock) so it cannot
+    // Drop the button that opened us (Theme Shop A / Lock Unlock) so it cannot
     // type a digit, place a pattern cell, or cancel on the same frame.
+    // Touch and sticks are intentionally excluded: gating on isTouching() made
+    // the Unlock tap (and any residual contact) swallow the next pad press, and
+    // stick holds could keep waitRelease stuck after open.
     if (m_waitRelease) {
         using B = nxui::Button;
         const bool stillHeld =
             input.isHeld(B::A) || input.isHeld(B::B) || input.isHeld(B::X) ||
             input.isHeld(B::Y) || input.isHeld(B::Plus) || input.isHeld(B::Minus) ||
-            navHeld(input, B::DUp, B::LStickU, B::RStickU) ||
-            navHeld(input, B::DDown, B::LStickD, B::RStickD) ||
-            navHeld(input, B::DLeft, B::LStickL, B::RStickL) ||
-            navHeld(input, B::DRight, B::LStickR, B::RStickR) ||
             input.isHeld(B::L) || input.isHeld(B::R) ||
-            input.isHeld(B::ZL) || input.isHeld(B::ZR) ||
-            input.isTouching();
+            input.isHeld(B::ZL) || input.isHeld(B::ZR);
         if (stillHeld)
             return;
         m_waitRelease = false;
     }
+
+    // Swallow only the contact already down at open until lift. Once clear,
+    // the very next tap/stroke drives the pad / pattern immediately.
+    if (m_suppressOpenTouch) {
+        if (input.isTouching() || input.touchDown()) {
+            if (input.touchUp() || !input.isTouching())
+                m_suppressOpenTouch = false;
+        } else {
+            m_suppressOpenTouch = false;
+        }
+    }
+    const bool touchLive = !m_suppressOpenTouch;
 
     if (input.isDown(nxui::Button::B) && m_mode != Mode::Combo) {
         // Combo uses B as a secret digit — cancel via Minus instead.
@@ -480,7 +493,7 @@ void LockAuthOverlay::handleInput(nxui::Input& input) {
     if (rateLimited()) return;
 
     if (m_mode == Mode::Pin) {
-        if (input.touchDown()) {
+        if (touchLive && input.touchDown()) {
             const int hit = hitPadKey(input.touchX(), input.touchY());
             if (hit >= 0) {
                 m_padFocus = hit;
@@ -532,7 +545,7 @@ void LockAuthOverlay::handleInput(nxui::Input& input) {
             m_password.pop_back();
         if (input.isDown(nxui::Button::Plus) || input.isDown(nxui::Button::X))
             submitPassword();
-        if (input.touchDown()) {
+        if (touchLive && input.touchDown()) {
             // Simple: tap bottom OK / backspace zones approximated by pad area.
             const float midY = m_canvasH * 0.78f;
             if (input.touchY() > midY) {
@@ -559,7 +572,7 @@ void LockAuthOverlay::handleInput(nxui::Input& input) {
     }
 
     if (m_mode == Mode::Pattern) {
-        if (input.touchDown() || input.isTouching()) {
+        if (touchLive && (input.touchDown() || input.isTouching())) {
             const int cell = hitPatternCell(input.touchX(), input.touchY());
             if (cell >= 0) {
                 if (input.touchDown())
@@ -568,7 +581,7 @@ void LockAuthOverlay::handleInput(nxui::Input& input) {
                     patternAddCell(cell);
             }
         }
-        if (input.touchUp() && m_patternDrawing) {
+        if (touchLive && input.touchUp() && m_patternDrawing) {
             m_patternDrawing = false;
             submitPattern();
         }
