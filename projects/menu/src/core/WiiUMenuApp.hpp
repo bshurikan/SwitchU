@@ -200,7 +200,11 @@ private:
     void unwrapGift(std::uint64_t titleId, GlossyIcon* icon);
     void finishUnwrapGift(std::uint64_t titleId, GlossyIcon* icon);
     void unwrapAllGifts();
+    // Persist wrap + rebuild HOME so the title becomes a 1×1 gift again.
+    bool rewrapGift(std::uint64_t titleId);
     void showGiftOptionsDialog(GlossyIcon* icon);
+    void renderRewrapHoldProgress(nxui::Renderer& ren);
+    std::uint64_t focusedRewappableTitleId();
     // Soft-land streamer + paced hero preload after focus dumps back onto the
     // poster shelf (folder / keyboard / SGDB / settings leave).
     void paceShelfAfterOverlayClose();
@@ -398,6 +402,9 @@ private:
     float m_addPageHold = 0.f;
     bool  m_addPageMode = false;
     bool  m_addPageTouchHold = false;
+    // Hold Plus (Start) on an unwrapped title → rewrap with Add Page-style ring.
+    float m_rewrapHold = 0.f;
+    std::uint64_t m_rewrapHoldTitleId = 0;
     float m_deletePageShow = 0.f;
     float m_deletePageHold = 0.f;
     bool  m_touchDeletePage = false;

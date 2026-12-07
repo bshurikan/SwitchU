@@ -2173,6 +2173,8 @@ void WiiUMenuApp::tickHomeChordShortcutGuards(float dt) {
                 continue;
             m_pendingHomeChordSec[i] = -1.f;
         }
+        m_rewrapHold = 0.f;
+        m_rewrapHoldTitleId = 0;
         return;
     }
 
@@ -2270,6 +2272,37 @@ void WiiUMenuApp::tickHomeChordShortcutGuards(float dt) {
 #endif
         openFocusedSelectionProperties();
     });
+
+    // Hold Plus (Start) on an unwrapped title: same 1s ring as Add Page → rewrap.
+    // Short Plus tap still opens options via settleTapOnly above.
+    {
+        constexpr float kRewrapHoldDur = 1.0f;
+        const bool holdingPlus = input.isHeld(nxui::Button::Plus)
+            && !homeChordHasCompanions(input, nxui::Button::Plus);
+        const std::uint64_t eligible =
+            holdingPlus ? focusedRewappableTitleId() : 0;
+        if (eligible != 0) {
+            if (m_rewrapHoldTitleId != 0 && m_rewrapHoldTitleId != eligible) {
+                m_rewrapHold = 0.f;
+            }
+            m_rewrapHoldTitleId = eligible;
+            m_rewrapHold = std::min(1.f, m_rewrapHold + dt / kRewrapHoldDur);
+            if (m_rewrapHold >= 1.f) {
+                const std::uint64_t titleId = m_rewrapHoldTitleId;
+                m_rewrapHold = 0.f;
+                m_rewrapHoldTitleId = 0;
+                rewrapGift(titleId);
+            }
+        } else if (m_rewrapHold > 0.f || m_rewrapHoldTitleId != 0) {
+            m_rewrapHold = std::max(
+                0.f, m_rewrapHold - dt / (kRewrapHoldDur * 0.4f));
+            if (m_rewrapHold <= 0.002f) {
+                m_rewrapHold = 0.f;
+                m_rewrapHoldTitleId = 0;
+            }
+        }
+    }
+
     settleTapOnly(HomeChordShortcut::ChangeView, nxui::Button::Minus, [this]() {
         if (handleAccessibilityToggleCombo())
             return;
@@ -2569,6 +2602,12 @@ void WiiUMenuApp::showGameContextMenu(GlossyIcon* icon) {
         }
         enterEditMode();
         m_audio.playSfx(Sfx::Activate);
+    });
+    m_gameOptions->onRewrapGift([this, titleId]() {
+        if (m_gameOptions)
+            m_gameOptions->hide();
+        m_navigator.resetToHome();
+        rewrapGift(titleId);
     });
     m_gameOptions->onResize([this, titleId](int sizeIndex) {
         switchu::widgets::WidgetSize requested{1, 1};

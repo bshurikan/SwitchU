@@ -12984,6 +12984,99 @@ void WiiUMenuApp::unwrapAllGifts() {
     paceShelfAfterOverlayClose();
 }
 
+std::uint64_t WiiUMenuApp::focusedRewappableTitleId() {
+    if (!m_grid || m_editMode)
+        return 0;
+    if (m_navigator.route() != switchu::navigation::Route::Home
+        || focusRoot() != &rootBox())
+        return 0;
+    auto* current = focusManager().current();
+    if (!current || current->tag() != "glossy_icon")
+        return 0;
+    auto* icon = static_cast<GlossyIcon*>(current);
+    const std::uint64_t titleId = icon->titleId();
+    if (titleId == 0 || m_giftStore.isGifted(titleId) || icon->isGifted())
+        return 0;
+    const int index = findTitleIndex(titleId);
+    if (index < 0 || index >= m_model.count())
+        return 0;
+    if (!m_model.at(index).isApplication())
+        return 0;
+    return titleId;
+}
+
+bool WiiUMenuApp::rewrapGift(std::uint64_t titleId) {
+    if (titleId == 0 || m_giftStore.isGifted(titleId))
+        return false;
+    const int index = findTitleIndex(titleId);
+    if (index < 0 || index >= m_model.count()
+        || !m_model.at(index).isApplication())
+        return false;
+    if (!m_giftStore.wrap(titleId))
+        return false;
+
+    m_audio.playSfx(Sfx::ConfirmPositive);
+    m_rewrapHold = 0.f;
+    m_rewrapHoldTitleId = 0;
+
+    if (!m_applyingDisplayModel) {
+        if (m_openFolderId != 0)
+            applyDisplayModel(buildOpenFolderModel(m_openFolderId), titleId,
+                              false, {}, true);
+        else
+            applyDisplayModel(buildRootFolderModel(), titleId, false, {}, true);
+        paceShelfAfterOverlayClose();
+    }
+    return true;
+}
+
+void WiiUMenuApp::renderRewrapHoldProgress(nxui::Renderer& ren) {
+    if (m_rewrapHold <= 0.002f || m_rewrapHoldTitleId == 0 || !m_grid)
+        return;
+    if (m_lockViewActive || leaveSplashActive())
+        return;
+    if ((m_dialog && m_dialog->isActive())
+        || (m_contextMenu && m_contextMenu->isActive())
+        || (m_gameOptions && m_gameOptions->isActive())
+        || (m_folderOptions && m_folderOptions->isActive())
+        || (m_settings && m_settings->isActive())
+        || (m_themeShop && m_themeShop->isActive())
+        || (m_quickSettings && m_quickSettings->isActive()))
+        return;
+
+    auto* current = focusManager().current();
+    if (!current || current->tag() != "glossy_icon")
+        return;
+    auto* icon = static_cast<GlossyIcon*>(current);
+    if (icon->titleId() != m_rewrapHoldTitleId)
+        return;
+
+    const nxui::Rect fr = icon->focusRect();
+    const float cx = fr.x + fr.width * 0.5f;
+    const float cy = fr.y + fr.height * 0.5f;
+    const float ring = std::min(fr.width, fr.height) * 0.22f;
+    const float e = std::clamp(m_rewrapHold * 4.f, 0.f, 1.f);
+
+    ren.drawCircle({cx, cy + 2.f}, ring,
+                   nxui::Color(0.02f, 0.04f, 0.06f, 0.32f * e), 28);
+    ren.drawCircle({cx, cy}, ring,
+                   m_theme.panelBase.withAlpha(0.88f * e), 28);
+    ren.drawCircle({cx, cy}, ring - 1.6f,
+                   m_theme.panelHighlight.withAlpha(0.10f * e), 28);
+
+    constexpr int kSegments = 44;
+    const float rr = ring + 3.5f;
+    const int lit = std::max(1, (int)std::ceil(kSegments * m_rewrapHold));
+    const nxui::Color arc = m_theme.cursorNormal.withAlpha(0.95f * e);
+    for (int i = 0; i < lit; ++i) {
+        const float a0 = -1.5707963f + 6.2831853f * (float)i / kSegments;
+        const float a1 = -1.5707963f + 6.2831853f * (float)(i + 1) / kSegments;
+        ren.drawLine({cx + std::cos(a0) * rr, cy + std::sin(a0) * rr},
+                     {cx + std::cos(a1) * rr, cy + std::sin(a1) * rr},
+                     arc, 3.f);
+    }
+}
+
 void WiiUMenuApp::showGiftOptionsDialog(GlossyIcon* icon) {
     if (!icon || !m_dialog || !m_giftStore.isGifted(icon->titleId()))
         return;
@@ -13667,6 +13760,7 @@ void WiiUMenuApp::onRender(nxui::Renderer& ren) {
     if (!m_lockViewActive) {
         renderPageArrows(ren);
         renderDeletePageButton(ren);
+        renderRewrapHoldProgress(ren);
         if (m_config.actionHintStyle == "panel")
             renderActionHintPanel(ren);
         else

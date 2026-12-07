@@ -77,6 +77,21 @@ void GameOptionsScreen::buildTabs() {
         data.items.push_back(std::move(move));
     }
 
+    {
+        SettingItem rewrap;
+        rewrap.label = i18n.tr("game.rewrap_gift", "Rewrap gift");
+        rewrap.buttonLabel = i18n.tr("button.rewrap", "Rewrap");
+        rewrap.description = i18n.tr(
+            "game.rewrap_gift_desc",
+            "Wrap this software as a gift on HOME again.");
+        rewrap.type = ItemType::Action;
+        rewrap.onChange = [this](SettingItem&) {
+            if (m_rewrapGiftCb)
+                m_rewrapGiftCb();
+        };
+        data.items.push_back(std::move(rewrap));
+    }
+
     if (m_game.suspended) {
         SettingItem close;
         close.label = i18n.tr("game.close_title", "Close software");
