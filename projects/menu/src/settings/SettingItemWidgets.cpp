@@ -1200,10 +1200,10 @@ public:
         m_pill->setPadding(8.f, 12.f, 8.f, 12.f);
         m_pill->setAlignItems(nxui::AlignItems::CENTER);
         m_pill->setJustifyContent(nxui::JustifyContent::SPACE_BETWEEN);
-        m_pill->setCornerRadius(11.f);
+        m_pill->setCornerRadius(16.f);
 
         m_value = std::make_shared<nxui::Label>("");
-        m_value->setScale(0.82f);
+        m_value->setScale(0.78f);
         m_value->setGrow(1.f);
         m_value->setHAlign(nxui::Label::HAlign::Left);
         m_value->setVAlign(nxui::Label::VAlign::Center);
@@ -1222,7 +1222,9 @@ protected:
 
         int idx = std::clamp(m_item.intVal, 0, std::max(0, (int)m_item.options.size() - 1));
         float w = std::max(170.f, rightRect.width);
-        float h = std::max(36.f, rect().height - 22.f);
+        // Fixed height — tall description rows must not inflate the pill.
+        constexpr float kPillH = 46.f;
+        float h = kPillH;
         nxui::Rect pillRect = {
             rightRect.right() - w,
             rightRect.y + (rightRect.height - h) * 0.5f,
@@ -1231,7 +1233,7 @@ protected:
         };
 
         std::string text = m_item.options.empty() ? std::string() : m_item.options[idx];
-        text = fitTextToWidth(rowSmallFont, text, 0.82f, std::max(0.f, pillRect.width - 24.f));
+        text = fitTextToWidth(rowSmallFont, text, 0.78f, std::max(0.f, pillRect.width - 24.f));
         if (text != m_cachedValueText) {
             m_cachedValueText = text;
             m_value->setText(m_cachedValueText);
@@ -1261,10 +1263,12 @@ class ActionRowWidget final : public SettingRowBase {
 public:
     ActionRowWidget(SettingsScreen::SettingItem& item, const SettingWidgetContext& ctx)
         : SettingRowBase(item, ctx) {
+        // Match Theme Shop Refresh / Newest / Search chips (46h, r16).
+        constexpr float kChipRadius = 16.f;
         m_secondaryBtn = std::make_shared<ActionButton>();
-        m_secondaryBtn->setCornerRadius(9.f);
+        m_secondaryBtn->setCornerRadius(kChipRadius);
         m_secondaryLabel = std::make_shared<nxui::Label>(item.secondaryButtonLabel);
-        m_secondaryLabel->setScale(0.90f);
+        m_secondaryLabel->setScale(0.78f);
         m_secondaryLabel->setHAlign(nxui::Label::HAlign::Center);
         m_secondaryLabel->setVAlign(nxui::Label::VAlign::Center);
         m_secondaryLabel->setGrow(1.f);
@@ -1272,9 +1276,9 @@ public:
         m_right->addChild(m_secondaryBtn);
 
         m_btn = std::make_shared<ActionButton>();
-        m_btn->setCornerRadius(9.f);
+        m_btn->setCornerRadius(kChipRadius);
         m_btnLabel = std::make_shared<nxui::Label>(item.effectiveButtonLabel());
-        m_btnLabel->setScale(0.84f);
+        m_btnLabel->setScale(0.78f);
         m_btnLabel->setHAlign(nxui::Label::HAlign::Center);
         m_btnLabel->setVAlign(nxui::Label::VAlign::Center);
         m_btnLabel->setGrow(1.f);
@@ -1284,8 +1288,9 @@ public:
 protected:
     float preferredRightWidth(float rowWidth) const override {
         if (!m_item.secondaryButtonLabel.empty())
-            return std::max(220.f, rowWidth * 0.48f);
-        return std::max(160.f, rowWidth * 0.42f);
+            return std::max(180.f, std::min(220.f, rowWidth * 0.40f));
+        // Compact action chip — Theme Shop header width family (~128).
+        return std::min(128.f, std::max(100.f, rowWidth * 0.22f));
     }
 
     void syncRight(const nxui::Rect& rightRect) override {
@@ -1315,10 +1320,14 @@ protected:
         m_secondaryBtn->setVisible(hasSecondary);
         m_secondaryLabel->setVisible(hasSecondary);
 
-        float btnH = std::max(30.f, rect().height - 16.f);
-        float primaryW = std::max(120.f, std::min(rightRect.width * (hasSecondary ? 0.58f : 1.f),
-                                                   rect().width * 0.28f));
-        float secondaryW = hasSecondary ? std::max(48.f, std::min(64.f, rightRect.width * 0.22f)) : 0.f;
+        // Cap height to Theme Shop chips — never grow with two-line descriptions.
+        constexpr float kBtnH = 46.f;
+        constexpr float kBtnMaxW = 128.f;
+        float btnH = kBtnH;
+        float primaryW = std::min(kBtnMaxW,
+            std::max(88.f, std::min(rightRect.width * (hasSecondary ? 0.58f : 1.f),
+                                    rect().width * 0.22f)));
+        float secondaryW = hasSecondary ? std::max(44.f, std::min(56.f, rightRect.width * 0.20f)) : 0.f;
         constexpr float kBtnGap = 8.f;
         float totalW = primaryW + (hasSecondary ? secondaryW + kBtnGap : 0.f);
         if (totalW > rightRect.width) {
@@ -1358,9 +1367,9 @@ protected:
         // Destructive uses red chrome; keep white/primary label like normal buttons.
         if (rowTheme)
             m_btnLabel->setTextColor(rowTheme->textPrimary);
-        m_btnLabel->setRect({primaryRect.x + 10.f, primaryRect.y + 4.f,
-                             std::max(0.f, primaryRect.width - 20.f),
-                             std::max(0.f, primaryRect.height - 8.f)});
+        m_btnLabel->setRect({primaryRect.x + 12.f, primaryRect.y,
+                             std::max(0.f, primaryRect.width - 24.f),
+                             primaryRect.height});
         m_item.primaryHit = primaryRect;
 
         if (hasSecondary) {
@@ -1370,9 +1379,9 @@ protected:
             m_secondaryLabel->setOpacity(alpha);
             if (rowTheme)
                 m_secondaryLabel->setTextColor(rowTheme->textPrimary);
-            m_secondaryLabel->setRect({secondaryRect.x + 4.f, secondaryRect.y + 4.f,
+            m_secondaryLabel->setRect({secondaryRect.x + 4.f, secondaryRect.y,
                                        std::max(0.f, secondaryRect.width - 8.f),
-                                       std::max(0.f, secondaryRect.height - 8.f)});
+                                       secondaryRect.height});
             m_item.secondaryHit = secondaryRect;
         } else {
             m_item.secondaryHit = {};

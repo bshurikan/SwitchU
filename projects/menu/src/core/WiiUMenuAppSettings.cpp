@@ -2858,13 +2858,20 @@ void WiiUMenuApp::createThemeShop() {
     });
     m_themeShop->onClosed([this, clearCompletedThemeTransferState]() {
         m_navigator.routeDidClose(switchu::navigation::Route::ThemeShop);
-        if (m_configSaveFuture.valid())
-            m_configSaveFuture.wait();
+        // Never block HOME on a mid-flight config write — queue after ready only.
+        if (m_configSaveFuture.valid()
+            && m_configSaveFuture.wait_for(std::chrono::milliseconds(0))
+                == std::future_status::ready) {
+            m_configSaveFuture.get();
+        }
         m_configSaveFuture = m_threadPool.submit([cfg = m_config]() {
             cfg.save();
         });
         DebugLog::log("[config] save queued");
         clearCompletedThemeTransferState();
+        // Same soft-land as Settings / Game Options — Theme Shop used to dump
+        // straight into full shelf streamer + hero preload after a GPU-busy hide.
+        paceShelfAfterOverlayClose();
         if (isCurrentFocusableWidget(m_sidebar.themeShopButton())) {
             m_suppressNextNavigateSfx = true;
             focusManager().setFocus(m_sidebar.themeShopButton());
