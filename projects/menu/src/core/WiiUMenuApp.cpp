@@ -13064,6 +13064,27 @@ void WiiUMenuApp::renderRewrapHoldProgress(nxui::Renderer& ren) {
     ren.drawCircle({cx, cy}, ring - 1.6f,
                    m_theme.panelHighlight.withAlpha(0.10f * e), 28);
 
+    // Material card_giftcard fills the empty disc (same family as Settings icons).
+    if (m_fontMaterial.valid()) {
+        constexpr char32_t kGiftCp = 0xE8F6;
+        char utf8[8]{};
+        if (kGiftCp <= 0xFFFFu) {
+            utf8[0] = static_cast<char>(0xE0u | (kGiftCp >> 12));
+            utf8[1] = static_cast<char>(0x80u | ((kGiftCp >> 6) & 0x3Fu));
+            utf8[2] = static_cast<char>(0x80u | (kGiftCp & 0x3Fu));
+        }
+        const std::string glyph = utf8;
+        const nxui::Vec2 gs = m_fontMaterial.measure(glyph);
+        if (gs.y > 1.f) {
+            const float target = ring * 0.95f;
+            const float s = std::clamp(target / gs.y, 0.45f, 1.6f);
+            ren.drawText(glyph,
+                         {cx - gs.x * s * 0.5f, cy - gs.y * s * 0.5f},
+                         &m_fontMaterial,
+                         m_theme.textPrimary.withAlpha(0.92f * e), s);
+        }
+    }
+
     constexpr int kSegments = 44;
     const float rr = ring + 3.5f;
     const int lit = std::max(1, (int)std::ceil(kSegments * m_rewrapHold));
