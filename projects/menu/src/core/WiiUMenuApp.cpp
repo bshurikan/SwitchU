@@ -7839,9 +7839,19 @@ std::shared_ptr<GlossyIcon> WiiUMenuApp::makeIcon(const AppEntry& entry) {
     icon->setAccessibilityRole(entry.isGameCard()
         ? i18n.tr("accessibility.roles.game_card", "game card")
         : i18n.tr("accessibility.roles.game", "game"));
-    icon->setAccessibilityHint(entry.isLaunchable()
-        ? i18n.tr("accessibility.hints.game_launchable", "A to launch. Plus for options. Y to move. ZL or ZR to change page.")
-        : i18n.tr("accessibility.hints.game_blocked", "A to show why this item is blocked."));
+    if (!entry.isLaunchable()) {
+        icon->setAccessibilityHint(i18n.tr(
+            "accessibility.hints.game_blocked",
+            "A to show why this item is blocked."));
+    } else if (m_config.giftWrapNewInstalls) {
+        icon->setAccessibilityHint(i18n.tr(
+            "accessibility.hints.game_launchable_rewrap",
+            "A to launch. Plus for options. Hold Plus to rewrap as a gift. Y to move. ZL or ZR to change page."));
+    } else {
+        icon->setAccessibilityHint(i18n.tr(
+            "accessibility.hints.game_launchable",
+            "A to launch. Plus for options. Y to move. ZL or ZR to change page."));
+    }
     // Texture is set by IconStreamer::onPageChanged() — not here.
     icon->setCornerRadius(m_theme.iconCornerRadius);
     icon->setLoadingColor(m_theme.cursorNormal);
@@ -12949,9 +12959,11 @@ void WiiUMenuApp::finishUnwrapGift(std::uint64_t titleId, GlossyIcon* icon) {
         }
         auto& i18n = nxui::I18n::instance();
         icon->setAccessibilityRole(i18n.tr("accessibility.roles.game", "game"));
-        icon->setAccessibilityHint(i18n.tr(
-            "accessibility.hints.game_launchable",
-            "A to launch. Plus for options. Y to move. ZL or ZR to change page."));
+        icon->setAccessibilityHint(m_config.giftWrapNewInstalls
+            ? i18n.tr("accessibility.hints.game_launchable_rewrap",
+                      "A to launch. Plus for options. Hold Plus to rewrap as a gift. Y to move. ZL or ZR to change page.")
+            : i18n.tr("accessibility.hints.game_launchable",
+                      "A to launch. Plus for options. Y to move. ZL or ZR to change page."));
         const bool tallPosterTile = switchu::widgets::isTallPosterGameTile(
             icon->gridSpanColumns(), icon->gridSpanRows());
         icon->setPosterFrame(
@@ -12985,7 +12997,7 @@ void WiiUMenuApp::unwrapAllGifts() {
 }
 
 std::uint64_t WiiUMenuApp::focusedRewappableTitleId() {
-    if (!m_grid || m_editMode)
+    if (!m_config.giftWrapNewInstalls || !m_grid || m_editMode)
         return 0;
     if (m_navigator.route() != switchu::navigation::Route::Home
         || focusRoot() != &rootBox())
@@ -13006,6 +13018,8 @@ std::uint64_t WiiUMenuApp::focusedRewappableTitleId() {
 }
 
 bool WiiUMenuApp::rewrapGift(std::uint64_t titleId) {
+    if (!m_config.giftWrapNewInstalls)
+        return false;
     if (titleId == 0 || m_giftStore.isGifted(titleId))
         return false;
     const int index = findTitleIndex(titleId);

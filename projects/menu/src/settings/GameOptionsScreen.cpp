@@ -77,11 +77,11 @@ void GameOptionsScreen::buildTabs() {
         data.items.push_back(std::move(move));
     }
 
-    {
+    if (m_game.canRewrap) {
         SettingItem rewrap;
         rewrap.label = i18n.tr("game.rewrap_gift", "Rewrap gift");
         rewrap.buttonLabel = i18n.tr("button.rewrap", "Rewrap");
-        // Two-line subtitle: what it does + Plus/Start hold shortcut.
+        // Two-line subtitle: what it does + Plus hold shortcut.
         rewrap.description =
             i18n.tr("game.rewrap_gift_desc",
                     "Wrap this software as a gift on HOME again.")

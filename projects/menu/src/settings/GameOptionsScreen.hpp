@@ -17,6 +17,7 @@ public:
         bool suspended = false;
         bool canMove = true;
         bool canResize = true;
+        bool canRewrap = false; // Theme Shop → Interface → Gift wrap new installs
         int sizeIndex = 0;
         bool hasHeroArt = false;
         bool hasHeroPresentation = false;

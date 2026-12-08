@@ -142,9 +142,15 @@ std::string WiiUMenuApp::accessibilityActionsFor(nxui::Widget* w) const {
         if (index >= 0 && m_model.at(index).isWidget())
             return i18n.tr("accessibility.hints.widget",
                            "Plus for widget options. Y to move. Minus to change view.");
-        return icon->isNotLaunchable()
-            ? i18n.tr("accessibility.actions.game_blocked", "A to show the reason. Plus for options. Y to move. Minus to change view.")
-            : i18n.tr("accessibility.actions.game_launchable", "A to launch. Plus for options. Y to move. Minus to change view.");
+        if (icon->isNotLaunchable()) {
+            return i18n.tr("accessibility.actions.game_blocked",
+                           "A to show the reason. Plus for options. Y to move. Minus to change view.");
+        }
+        return m_config.giftWrapNewInstalls
+            ? i18n.tr("accessibility.actions.game_launchable_rewrap",
+                      "A to launch. Plus for options. Hold Plus to rewrap as a gift. Y to move. Minus to change view.")
+            : i18n.tr("accessibility.actions.game_launchable",
+                      "A to launch. Plus for options. Y to move. Minus to change view.");
     }
     if (m_settings && w == m_settings.get())
         return i18n.tr("accessibility.actions.settings", "Up and down to choose a category. A or right to enter. B to close.");
@@ -2085,7 +2091,7 @@ void WiiUMenuApp::showTileHoldContextMenu() {
     } else if (entry.isApplication()) {
         const std::uint64_t titleId = icon->titleId();
         const bool gifted = m_giftStore.isGifted(titleId);
-        if (!gifted) {
+        if (!gifted && m_config.giftWrapNewInstalls) {
             items.push_back({
                 i18n.tr("game.rewrap_gift", "Rewrap gift"),
                 [this, titleId]() {
@@ -2580,6 +2586,8 @@ void WiiUMenuApp::showGameContextMenu(GlossyIcon* icon) {
     game.suspended = m_launcher.isAppSuspended(titleId);
     game.canMove = m_openFolderId == 0;
     game.canResize = m_openFolderId == 0;
+    game.canRewrap = m_config.giftWrapNewInstalls
+        && !m_giftStore.isGifted(titleId);
     const auto currentSize = gameGridSize(titleId, AppLayoutMode::Grid);
     if (currentSize == switchu::widgets::WidgetSize{2, 1})
         game.sizeIndex = 1;
