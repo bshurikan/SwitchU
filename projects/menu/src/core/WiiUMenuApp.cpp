@@ -12878,6 +12878,22 @@ void WiiUMenuApp::syncGiftWrapFromCatalog(const std::vector<std::uint64_t>& titl
     m_giftStore.noteCatalogTitles(titleIds, m_config.giftWrapNewInstalls);
 }
 
+void WiiUMenuApp::setGiftWrapNewInstalls(bool enabled) {
+    if (m_config.giftWrapNewInstalls == enabled)
+        return;
+    m_config.giftWrapNewInstalls = enabled;
+    m_config.save();
+    if (m_themeShop)
+        m_themeShop->setGiftWrapNewInstallsState(enabled);
+    // Opting out clears wraps so HOME never shows gifts with the feature off.
+    if (!enabled && m_giftStore.clearGifts() && m_openFolderId == 0 && m_grid) {
+        const int idx = m_grid->focusedGlobalIndex();
+        const std::uint64_t focus =
+            (idx >= 0 && idx < m_model.count()) ? m_model.at(idx).titleId : 0;
+        applyDisplayModel(buildRootFolderModel(), focus, false, {}, true);
+    }
+}
+
 void WiiUMenuApp::applyGiftPresentation(GlossyIcon& icon, std::uint64_t titleId,
                                         const std::string& realTitle) {
     auto& i18n = nxui::I18n::instance();

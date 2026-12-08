@@ -17,7 +17,10 @@ public:
         bool suspended = false;
         bool canMove = true;
         bool canResize = true;
-        bool canRewrap = false; // Theme Shop → Interface → Gift wrap new installs
+        /// Mirrors Theme Shop → Interface → Gift wrap new installs.
+        bool giftWrapNewInstalls = true;
+        /// Nested Rewrap row: feature on and this title is not already wrapped.
+        bool canRewrapTitle = false;
         int sizeIndex = 0;
         bool hasHeroArt = false;
         bool hasHeroPresentation = false;
@@ -39,6 +42,9 @@ public:
                                 bool hasSquareCover = false);
     void onMove(VoidCb cb) { m_moveCb = std::move(cb); }
     void onResize(IntCb cb) { m_resizeCb = std::move(cb); }
+    void onGiftWrapNewInstallsChange(BoolCb cb) {
+        m_giftWrapNewInstallsCb = std::move(cb);
+    }
     void onRewrapGift(VoidCb cb) { m_rewrapGiftCb = std::move(cb); }
     void onCloseSoftware(VoidCb cb) { m_closeSoftwareCb = std::move(cb); }
     void onDeleteSoftware(VoidCb cb) { m_deleteSoftwareCb = std::move(cb); }
@@ -61,9 +67,12 @@ protected:
     void drawOverlayHeader(nxui::Renderer& ren, const nxui::Rect& panel, float opacity) override;
 
 private:
+    void rebuildTabsPreservingFocus();
+
     GameInfo m_game;
     VoidCb m_moveCb;
     IntCb m_resizeCb;
+    BoolCb m_giftWrapNewInstallsCb;
     VoidCb m_rewrapGiftCb;
     VoidCb m_closeSoftwareCb;
     VoidCb m_deleteSoftwareCb;

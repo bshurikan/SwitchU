@@ -195,6 +195,8 @@ private:
     void finishCloseFolder(std::uint32_t oldId, bool preserveEditMode);
     // 3DS-style gift wrap for newly installed titles (Theme Shop → Interface).
     void syncGiftWrapFromCatalog(const std::vector<std::uint64_t>& titleIds);
+    // Shared by Theme Shop Interface + Game Options Data Management toggles.
+    void setGiftWrapNewInstalls(bool enabled);
     void applyGiftPresentation(GlossyIcon& icon, std::uint64_t titleId,
                                const std::string& realTitle);
     void unwrapGift(std::uint64_t titleId, GlossyIcon* icon);

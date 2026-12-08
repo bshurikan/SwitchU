@@ -43,6 +43,10 @@ void GameOptionsScreen::refreshArtworkPresence(bool hasHero, bool hasLogo, bool 
     m_game.hasSquareCoverArt = hasSquareCover;
     if (!m_active && !m_animating)
         return;
+    rebuildTabsPreservingFocus();
+}
+
+void GameOptionsScreen::rebuildTabsPreservingFocus() {
     const int tab = m_tabIndex;
     const int content = m_contentIdx;
     const FocusArea area = m_focusArea;
@@ -77,11 +81,29 @@ void GameOptionsScreen::buildTabs() {
         data.items.push_back(std::move(move));
     }
 
-    if (m_game.canRewrap) {
+    {
+        SettingItem wrap;
+        wrap.label = i18n.tr("themeshop.options.gift_wrap", "Gift wrap new installs");
+        wrap.description = i18n.tr(
+            "themeshop.options.gift_wrap_desc",
+            "New software appears as a gift on HOME.");
+        wrap.type = ItemType::Toggle;
+        wrap.boolVal = m_game.giftWrapNewInstalls;
+        wrap.anim01 = wrap.boolVal ? 1.f : 0.f;
+        wrap.onChange = [this](SettingItem& self) {
+            m_game.giftWrapNewInstalls = self.boolVal;
+            if (m_giftWrapNewInstallsCb)
+                m_giftWrapNewInstallsCb(self.boolVal);
+            // Nest / un-nest Rewrap under this master toggle.
+            rebuildTabsPreservingFocus();
+        };
+        data.items.push_back(std::move(wrap));
+    }
+
+    if (m_game.giftWrapNewInstalls && m_game.canRewrapTitle) {
         SettingItem rewrap;
         rewrap.label = i18n.tr("game.rewrap_gift", "Rewrap gift");
         rewrap.buttonLabel = i18n.tr("button.rewrap", "Rewrap");
-        // Two-line subtitle: what it does + Plus hold shortcut.
         rewrap.description =
             i18n.tr("game.rewrap_gift_desc",
                     "Wrap this software as a gift on HOME again.")
@@ -89,6 +111,7 @@ void GameOptionsScreen::buildTabs() {
             + i18n.tr("game.rewrap_gift_shortcut",
                       "Shortcut: Hold Plus to rewrap.");
         rewrap.type = ItemType::Action;
+        rewrap.indentLevel = 1;
         rewrap.onChange = [this](SettingItem&) {
             if (m_rewrapGiftCb)
                 m_rewrapGiftCb();

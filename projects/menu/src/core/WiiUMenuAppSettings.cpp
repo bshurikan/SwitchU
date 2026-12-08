@@ -2593,17 +2593,7 @@ void WiiUMenuApp::createThemeShop() {
         m_config.save();
     });
     m_themeShop->onGiftWrapNewInstallsChange([this](bool enabled) {
-        if (m_config.giftWrapNewInstalls == enabled)
-            return;
-        m_config.giftWrapNewInstalls = enabled;
-        m_config.save();
-        // Opting out clears wraps so HOME never shows gifts with the feature off.
-        if (!enabled && m_giftStore.clearGifts() && m_openFolderId == 0 && m_grid) {
-            const int idx = m_grid->focusedGlobalIndex();
-            const std::uint64_t focus =
-                (idx >= 0 && idx < m_model.count()) ? m_model.at(idx).titleId : 0;
-            applyDisplayModel(buildRootFolderModel(), focus, false, {}, true);
-        }
+        setGiftWrapNewInstalls(enabled);
     });
     m_themeShop->onCursorMotionModeChange([this](int mode) {
         m_config.cursorMotionMode = std::clamp(mode, 0, 1);

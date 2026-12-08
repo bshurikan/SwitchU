@@ -2586,8 +2586,8 @@ void WiiUMenuApp::showGameContextMenu(GlossyIcon* icon) {
     game.suspended = m_launcher.isAppSuspended(titleId);
     game.canMove = m_openFolderId == 0;
     game.canResize = m_openFolderId == 0;
-    game.canRewrap = m_config.giftWrapNewInstalls
-        && !m_giftStore.isGifted(titleId);
+    game.giftWrapNewInstalls = m_config.giftWrapNewInstalls;
+    game.canRewrapTitle = !m_giftStore.isGifted(titleId);
     const auto currentSize = gameGridSize(titleId, AppLayoutMode::Grid);
     if (currentSize == switchu::widgets::WidgetSize{2, 1})
         game.sizeIndex = 1;
@@ -2621,6 +2621,9 @@ void WiiUMenuApp::showGameContextMenu(GlossyIcon* icon) {
         }
         enterEditMode();
         m_audio.playSfx(Sfx::Activate);
+    });
+    m_gameOptions->onGiftWrapNewInstallsChange([this](bool enabled) {
+        setGiftWrapNewInstalls(enabled);
     });
     m_gameOptions->onRewrapGift([this, titleId]() {
         if (m_gameOptions)
