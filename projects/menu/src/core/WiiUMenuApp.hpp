@@ -1204,11 +1204,28 @@ private:
     LeaveSplashPhase m_leaveSplashPhase = LeaveSplashPhase::None;
     float m_leaveSplashHoldRemaining = 0.f;
     float m_leaveSplashFade = 0.f;
+    float m_leaveSplashIconWaitSec = 0.f;
     bool m_leaveSplashDrawn = false;
     bool m_leaveMotionFrozen = false;
     bool m_leaveMotionFreezePending = false;
-    static constexpr float kLeaveSplashHoldDur = 0.06f;
-    static constexpr float kLeaveSplashFadeDur = 0.25f;
+    bool m_leaveSplashPendingSidebarReload = false;
+    // HOME suspend return: enough opaque cover for the 1.02× punch to settle,
+    // then a longer dissolve so hitchy frames don't read as stepped alpha.
+    static constexpr float kLeaveSplashHoldDur = 0.14f;
+    static constexpr float kLeaveSplashFadeDur = 0.42f;
+    // Close Software AppletReturn: first frames hitch while FS settles. Hold
+    // opaque through that spike, then a longer fade so alpha isn't 3 giant steps.
+    static constexpr float kCloseReturnSplashHoldDur = 0.28f;
+    static constexpr float kCloseReturnSplashFadeDur = 0.45f;
+    // After min hold, keep cover up until visible tiles + sidebar have art.
+    static constexpr float kLeaveSplashIconWaitMaxSec = 0.90f;
+    float leaveSplashHoldDur() const {
+        return m_heavyAppExitReturn ? kCloseReturnSplashHoldDur : kLeaveSplashHoldDur;
+    }
+    float leaveSplashFadeDur() const {
+        return m_heavyAppExitReturn ? kCloseReturnSplashFadeDur : kLeaveSplashFadeDur;
+    }
+    bool leaveSplashVisibleIconsReady() const;
 
     bool  m_audioInitPending = false;
     bool  m_audioHeldLogged  = false;

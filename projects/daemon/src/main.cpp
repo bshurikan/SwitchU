@@ -269,6 +269,12 @@ static bool pushNotification(smi::MenuMessage msg,
                              uint32_t payload = 0);
 static std::atomic<bool> g_terminateWorkerBusy{false};
 static std::atomic<bool> g_terminateWorkerDone{false};
+// Close Software while the menu library applet is still live freezes AM on
+// RequestExit — confirmed for homebrew forwarders (#161) and retail titles.
+// Exit the menu first, terminate once the holder is gone, then AppletReturn
+// (same order as replace-before-launch).
+static bool g_pendingTerminateAfterMenuExit = false;
+static uint64_t g_pendingTerminateAfterMenuExitTitle = 0;
 static Event g_generalChannelEvent{};
 static bool g_generalChannelEventReady = false;
 static std::atomic<bool> g_eventRefreshPending{false};
@@ -423,6 +429,13 @@ static bool shouldDeferViewPolling() {
 // frame after #1 deferred the rebuild into the HOME return path.
 static bool shouldDeferCatalogRebuild() {
     if (shouldDeferViewPolling())
+        return true;
+    // Close Software / HOME soft-land: a record-event rebuild that starts with
+    // a suspended title can stall inside ns on the daemon main thread. Menu's
+    // terminate SMI then blocks on Interactive Out and the console freezes.
+    if (g_terminateWorkerBusy.load(std::memory_order_acquire))
+        return true;
+    if (daemon::menu_la::isActive() && daemon::app::isRunning())
         return true;
     if (daemon::menu_la::isActive() && !g_menuReadyThisSession)
         return true;
@@ -827,10 +840,10 @@ static void purgeRemovedControlCache(
 
 // A rebuild is: list records + cache bookkeeping (fast), query the per-title
 // application views through ns (1.4s warm, 7.5s on a cold boot for ~170
-// titles), then resolve names/flags and publish applist.bin. The ns query used
-// to run on the daemon's single main thread, freezing HOME / launch / power
-// handling for its whole duration; it can now run on a worker (see
-// startAsyncCatalogRebuild) while the main loop keeps serving requests.
+// titles), then resolve names/flags and publish applist.bin. All ns work used
+// to run on the daemon main thread (and later only views moved off); listing
+// records can also stall and freeze SMI / Close Software, so the async path
+// keeps both list + views on the worker (see startAsyncCatalogRebuild).
 struct CatalogRebuildCtx {
     const char* reason = "?";
     uint64_t startedAt = 0;
@@ -840,6 +853,14 @@ struct CatalogRebuildCtx {
     std::vector<switchu::ns::ExtApplicationRecord> records;
     std::vector<switchu::ns::ExtApplicationView> views;
 };
+
+// Shared catalog bookkeeping that must stay on the main thread (touches
+// g_lastRecordTids / control-cache invalidation used by finishCatalogRebuild).
+static void applyCatalogRebuildBookkeeping(CatalogRebuildCtx& ctx) {
+    purgeRemovedControlCache(ctx.records);
+    enqueueControlCacheRecords(ctx.records);
+    ctx.metaLoadDoneMs = elapsedMsSince(ctx.startedAt);
+}
 
 static bool beginCatalogRebuild(const char* reason, CatalogRebuildCtx& ctx) {
     ctx.reason = reason ? reason : "?";
@@ -852,9 +873,7 @@ static bool beginCatalogRebuild(const char* reason, CatalogRebuildCtx& ctx) {
         return false;
     }
     ctx.recordsDoneMs = elapsedMsSince(ctx.startedAt);
-    purgeRemovedControlCache(ctx.records);
-    enqueueControlCacheRecords(ctx.records);
-    ctx.metaLoadDoneMs = elapsedMsSince(ctx.startedAt);
+    applyCatalogRebuildBookkeeping(ctx);
     return true;
 }
 
@@ -948,18 +967,22 @@ static bool rebuildAppCatalog(const char* reason, bool* outChanged = nullptr) {
 static CatalogRebuildCtx g_asyncCatalog;
 static std::atomic<bool> g_asyncCatalogInFlight{false}; // posted .. finished
 static std::atomic<bool> g_asyncCatalogDone{false};     // worker -> main handoff
+static std::atomic<bool> g_asyncCatalogFailed{false};   // worker list/views failed
 static std::atomic<bool> g_catalogViewsRunning{false};
 static bool g_catalogViewsStarted = false;
 static UEvent g_catalogViewsWakeEvent{};
 
-// Main thread: do the cheap prologue, then hand the ns view query to the
-// worker. Returns false if nothing was started.
+// Main thread: queue only — ns list + views run on the catalog worker so a
+// stall cannot block SMI (Close Software / power / HOME).
 static bool startAsyncCatalogRebuild(const char* reason) {
     if (g_asyncCatalogInFlight.load())
         return false;
     g_asyncCatalog = CatalogRebuildCtx{};
-    if (!beginCatalogRebuild(reason, g_asyncCatalog))
-        return false;
+    g_asyncCatalog.reason = reason ? reason : "?";
+    g_asyncCatalog.startedAt = armGetSystemTick();
+    switchu::FileLog::log("[catalog] rebuild queued reason=%s tick_ms=%lu",
+                          g_asyncCatalog.reason, tickMsNow());
+    g_asyncCatalogFailed.store(false);
     g_asyncCatalogDone.store(false);
     g_asyncCatalogInFlight.store(true);
     ueventSignal(&g_catalogViewsWakeEvent);
@@ -2391,10 +2414,28 @@ static void handleMenuCommand() {
 
     case smi::SystemMessage::TerminateApplication:
         {
-        // Run off the SMI/main thread. RequestExit can stall for tens of
-        // seconds on wedged titles; blocking here froze HOME (and Interactive
-        // Out handoff) while Close Software sat on a black/laggy wait.
+        // RequestExit under a live menu freezes the console (forwarders and
+        // retail). Kick the menu out first; menu-exit handler terminates then
+        // soft-returns HOME. In-place terminate worker remains for the rare
+        // case where Close Software arrives with no menu holder.
         const uint64_t terminatingTitleId = daemon::app::suspendedTitleId();
+        if (daemon::menu_la::isActive()) {
+            switchu::FileLog::logCommit(
+                "[smi] terminate via menu-exit handoff title=0x%016lX",
+                terminatingTitleId);
+            g_pendingTerminateAfterMenuExit = true;
+            g_pendingTerminateAfterMenuExitTitle = terminatingTitleId;
+            result = daemon::menu_la::requestExit();
+            recordOperationResult(requestId, msg, result, terminatingTitleId);
+            if (R_FAILED(result)) {
+                g_pendingTerminateAfterMenuExit = false;
+                g_pendingTerminateAfterMenuExitTitle = 0;
+                pushNotification(smi::MenuMessage::OperationFailed,
+                                 terminatingTitleId,
+                                 static_cast<uint32_t>(result));
+            }
+            break;
+        }
         result = startTerminateWorker(terminatingTitleId);
         recordOperationResult(requestId, msg, result, terminatingTitleId);
         if (R_FAILED(result)) {
@@ -2947,10 +2988,15 @@ static void mainLoop() {
         }
     }
 
-    // Worker finished the ns view query: publish the catalog on this thread.
+    // Worker finished ns list + views: bookkeeping + publish stay on main.
     if (g_asyncCatalogDone.load()) {
+        const bool failed = g_asyncCatalogFailed.exchange(false);
         bool catalogChanged = false;
-        const bool ok = finishCatalogRebuild(g_asyncCatalog, &catalogChanged);
+        bool ok = false;
+        if (!failed) {
+            applyCatalogRebuildBookkeeping(g_asyncCatalog);
+            ok = finishCatalogRebuild(g_asyncCatalog, &catalogChanged);
+        }
         g_asyncCatalog = CatalogRebuildCtx{};
         g_asyncCatalogDone.store(false);
         g_asyncCatalogInFlight.store(false);
@@ -3124,6 +3170,29 @@ static void mainLoop() {
             haveGfxFail ? 1 : 0,
             haveGfxFail ? failStep : "-",
             haveGfxFail ? failRc : 0);
+
+        // Close Software handoff: menu is gone — same safe order as
+        // replace-before-launch. Terminate then soft-return HOME.
+        if (g_pendingTerminateAfterMenuExit) {
+            const uint64_t closingId = g_pendingTerminateAfterMenuExitTitle != 0
+                ? g_pendingTerminateAfterMenuExitTitle
+                : suspended;
+            g_pendingTerminateAfterMenuExit = false;
+            g_pendingTerminateAfterMenuExitTitle = 0;
+            switchu::FileLog::logCommit(
+                "[main] terminate after menu exit title=0x%016lX", closingId);
+            const Result termRc = daemon::app::terminate();
+            switchu::FileLog::logCommit(
+                "[main] terminate-after-menu-exit rc=0x%X — AppletReturn", termRc);
+            restoreNormalPerformance("close-software");
+            armCatalogHold(kCatalogHoldAfterAppExitNs);
+            noteMenuLaunch("close-software");
+            daemon::menu_la::launch(smi::MenuStartMode::AppletReturn,
+                                    buildSystemStatus());
+            didWork = true;
+            // Skip gfx-relaunch / fast-exit handling for this intentional exit.
+            return;
+        }
         if (runtimeNs < 1'000'000'000ULL)
             ++g_menuFastExitCount;
         else
@@ -3705,8 +3774,8 @@ static bool finishTerminateWorker() {
     return true;
 }
 
-// Runs only the ns application-view query for a posted rebuild; everything
-// that touches shared catalog state stays on the main thread.
+// Runs ns list + application-view query for a posted rebuild; bookkeeping and
+// applist publish stay on the main thread.
 static void catalogViewsThreadFunc(void* arg) {
     (void)arg;
     while (g_catalogViewsRunning.load()) {
@@ -3714,6 +3783,18 @@ static void catalogViewsThreadFunc(void* arg) {
             waitSingle(waiterForUEvent(&g_catalogViewsWakeEvent), UINT64_MAX);
             continue;
         }
+        switchu::FileLog::log("[catalog] rebuild start reason=%s tick_ms=%lu",
+                              g_asyncCatalog.reason, tickMsNow());
+        if (!listApplicationRecords(g_asyncCatalog.records, "catalog")) {
+            switchu::FileLog::log(
+                "[catalog] rebuild abort reason=%s list_failed duration_ms=%lu",
+                g_asyncCatalog.reason, elapsedMsSince(g_asyncCatalog.startedAt));
+            g_asyncCatalogFailed.store(true);
+            g_asyncCatalogDone.store(true);
+            ueventSignal(&g_mainWakeEvent);
+            continue;
+        }
+        g_asyncCatalog.recordsDoneMs = elapsedMsSince(g_asyncCatalog.startedAt);
         queryApplicationViews(g_asyncCatalog.records, g_asyncCatalog.views, "catalog");
         g_asyncCatalog.viewsDoneMs = elapsedMsSince(g_asyncCatalog.startedAt);
         g_asyncCatalogDone.store(true);

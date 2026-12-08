@@ -584,21 +584,26 @@ bool WiiUMenuApp::presentInitialFrame(nxui::Renderer& ren) {
     if (LeaveFrameCache::load(m_leaveSession, image) && image.valid()
         && m_leaveSplashTex.loadFromPixels(app().gpu(), ren,
                                            image.rgba.data(), image.width, image.height)) {
-        // Micro scale punch starts at 1.02× (eases to 1.0 over hold+fade).
-        constexpr float kPunch = 1.02f;
-        const float w = 1280.f * kPunch;
-        const float h = 720.f * kPunch;
+        // Close Software / app-exit AppletReturn: frosted cover only — no 1.02×
+        // punch so it feels like the menu never left. Launch / HOME suspend keep zoom.
+        const float punch = m_heavyAppExitReturn ? 1.f : 1.02f;
+        const float w = 1280.f * punch;
+        const float h = 720.f * punch;
         ren.drawTexture(&m_leaveSplashTex,
                         {(1280.f - w) * 0.5f, (720.f - h) * 0.5f, w, h});
         m_leaveSplashDrawn = true;
         m_leaveSplashPhase = LeaveSplashPhase::Hold;
-        m_leaveSplashHoldRemaining = kLeaveSplashHoldDur;
+        m_leaveSplashHoldRemaining = leaveSplashHoldDur();
         m_leaveSplashFade = 1.f;
+        m_leaveSplashIconWaitSec = 0.f;
+        m_leaveSplashPendingSidebarReload = false;
         m_leaveMotionFreezePending = true;
-        DebugLog::log("[leave] splash %dx%d page=%d folder=%u focus=%016lX",
+        DebugLog::log("[leave] splash %dx%d page=%d folder=%u focus=%016lX punch=%.2f closeReturn=%d hold=%.2f",
                       image.width, image.height, m_leaveSession.page,
                       m_leaveSession.openFolderId,
-                      static_cast<unsigned long>(m_leaveSession.focusTitleId));
+                      static_cast<unsigned long>(m_leaveSession.focusTitleId),
+                      punch, m_heavyAppExitReturn ? 1 : 0,
+                      leaveSplashHoldDur());
         return true;
     }
 
@@ -917,6 +922,64 @@ void WiiUMenuApp::setLeaveMotionFrozen(bool frozen) {
     }
 }
 
+bool WiiUMenuApp::leaveSplashVisibleIconsReady() const {
+    // Fast return skips sidebar/grid uploads until deferred drain under Hold.
+    // Don't dissolve until that work finished — empty pages would otherwise
+    // look "ready" and reveal blank side-panel glyphs.
+    if (m_deferredInitialAssetFrames > 0 || m_leaveSplashPendingSidebarReload)
+        return false;
+
+    auto sidebarIconsReady = [](const auto& buttons) {
+        for (const auto& btn : buttons) {
+            if (!btn)
+                continue;
+            const auto* icon = btn->icon();
+            if (!icon || !icon->valid())
+                return false;
+        }
+        return true;
+    };
+    if (!sidebarIconsReady(m_sidebar.leftButtons())
+        || !sidebarIconsReady(m_sidebar.rightButtons()))
+        return false;
+
+    if (!m_grid)
+        return true;
+    int page = 0;
+    int pageSize = 1;
+    if (m_appLayoutMode == AppLayoutMode::DynamicLine) {
+        page = std::max(0, m_grid->focusedGlobalIndex());
+        pageSize = 1;
+    } else {
+        page = m_grid->currentPage();
+        pageSize = std::max(1, m_grid->iconsPerPage());
+    }
+    if (m_iconStreamer.needsVisibleLoads(page, pageSize))
+        return false;
+
+    const auto& icons = m_grid->allIcons();
+    const int total = static_cast<int>(icons.size());
+    int begin = page * pageSize;
+    int end = std::min(total, begin + pageSize);
+    if (pageSize == 1) {
+        begin = std::max(0, page - 2);
+        end = std::min(total, page + 3);
+    }
+    for (int i = begin; i < end; ++i) {
+        const auto& icon = icons[static_cast<size_t>(i)];
+        if (!icon || icon->titleId() == 0)
+            continue;
+        const bool hasArt =
+            (icon->texture() && icon->texture()->valid())
+            || (icon->tallGamePoster() && icon->tallGamePoster()->valid())
+            || (icon->giftTexture() && icon->giftTexture()->valid())
+            || (icon->wideGameHero() && icon->wideGameHero()->valid());
+        if (!hasArt)
+            return false;
+    }
+    return true;
+}
+
 void WiiUMenuApp::updateLeaveSplashHandoff(float dt) {
     if (m_leaveMotionFreezePending && m_background) {
         setLeaveMotionFrozen(true);
@@ -929,23 +992,48 @@ void WiiUMenuApp::updateLeaveSplashHandoff(float dt) {
         }
     }
 
+    // First post-init frames often hitch (100–400ms). Don't let one dt eat the
+    // whole hold/fade — that reads as a stepped/choppy splash. Fade uses a
+    // tighter cap so HOME punch-dissolve keeps finer alpha steps under hitch.
+    const float splashDt = std::min(dt,
+        m_leaveSplashPhase == LeaveSplashPhase::Fade ? (1.f / 45.f) : (1.f / 30.f));
+
     if (m_leaveSplashPhase == LeaveSplashPhase::Hold) {
-        m_leaveSplashHoldRemaining -= dt;
-        if (m_leaveSplashHoldRemaining <= 0.f) {
-            m_leaveSplashHoldRemaining = 0.f;
-            m_leaveSplashPhase = LeaveSplashPhase::Fade;
-            DebugLog::log("[leave] splash crossfade begin");
+        m_leaveSplashHoldRemaining -= splashDt;
+        if (m_leaveSplashHoldRemaining > 0.f)
+            return;
+        m_leaveSplashHoldRemaining = 0.f;
+
+        // Fast return (HOME + Close): keep cover up until grid art is ready.
+        // Loads run under opaque Hold; Fade stays upload-free + dt-clamped so
+        // the dissolve/punch stays smooth.
+        if (m_fastReturnRequested && !leaveSplashVisibleIconsReady()) {
+            m_leaveSplashIconWaitSec += splashDt;
+            if (m_leaveSplashIconWaitSec < kLeaveSplashIconWaitMaxSec)
+                return;
+            DebugLog::log("[leave] splash icon wait timeout (%.2fs) — fading anyway",
+                          m_leaveSplashIconWaitSec);
         }
+
+        m_leaveSplashPhase = LeaveSplashPhase::Fade;
+        DebugLog::log("[leave] splash crossfade begin iconWait=%.2fs ready=%d closeReturn=%d",
+                      m_leaveSplashIconWaitSec,
+                      leaveSplashVisibleIconsReady() ? 1 : 0,
+                      m_heavyAppExitReturn ? 1 : 0);
         return;
     }
 
     if (m_leaveSplashPhase == LeaveSplashPhase::Fade) {
-        m_leaveSplashFade = std::max(0.f, m_leaveSplashFade - dt / kLeaveSplashFadeDur);
+        m_leaveSplashFade = std::max(0.f, m_leaveSplashFade - splashDt / leaveSplashFadeDur());
         if (m_leaveSplashFade <= 0.f) {
             m_leaveSplashFade = 0.f;
             m_leaveSplashPhase = LeaveSplashPhase::None;
             releaseLeaveSplashGpu("fade-done");
             setLeaveMotionFrozen(false);
+            if (m_leaveSplashPendingSidebarReload) {
+                m_leaveSplashPendingSidebarReload = false;
+                reloadSidebarIcons();
+            }
             if (m_lockViewActive || m_startLocked) {
                 DebugLog::log("[leave] splash handoff skipped (lock view)");
                 return;
@@ -11075,9 +11163,11 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
         streamPage = m_grid->currentPage();
         streamPageSize = m_grid->iconsPerPage();
     }
+    // Don't upload during splash Fade — HOME punch / close dissolve need steady dt.
     if (m_deferredInitialAssetFrames == 0 && m_grid && m_iconStreamer.needsVisibleLoads(
             streamPage, streamPageSize)
-        && m_layoutTransition.kind == LayoutTransitionKind::Idle) {
+        && m_layoutTransition.kind == LayoutTransitionKind::Idle
+        && m_leaveSplashPhase != LeaveSplashPhase::Fade) {
         m_iconStreamer.onPageChanged(streamPage, streamPageSize,
                                      app().gpu(), app().renderer(),
                                      m_grid->allIcons());
@@ -11159,7 +11249,13 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
     syncThemePackageTransfer();
     retryPendingBackgroundImage();
 
-    if (m_deferredInitialAssetFrames > 0) {
+    // Pause GPU work during leave-splash Fade (smooth punch / dissolve).
+    // During Hold, drain immediately and load grid + sidebar under the opaque
+    // cover so HOME/Close don't reveal empty tiles or blank side panel icons.
+    if (m_deferredInitialAssetFrames > 0
+        && m_leaveSplashPhase != LeaveSplashPhase::Fade) {
+        if (m_leaveSplashPhase == LeaveSplashPhase::Hold)
+            m_deferredInitialAssetFrames = 1;
         --m_deferredInitialAssetFrames;
         if (m_deferredInitialAssetFrames == 0) {
             DebugLog::log("[init] deferred initial icon/sidebar uploads start");
@@ -11180,7 +11276,9 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
                                              app().gpu(), app().renderer(),
                                              m_grid->allIcons());
             }
+            // Hitch is fine under opaque Hold; empty sidebars after fade are not.
             reloadSidebarIcons();
+            m_leaveSplashPendingSidebarReload = false;
             DebugLog::log("[init] deferred initial icon/sidebar uploads done");
         }
     }
@@ -13821,19 +13919,29 @@ void WiiUMenuApp::onRender(nxui::Renderer& ren) {
     // Leave splash last (under debug only) so bottom-right action hints /
     // arrows do not pop on top of the frosted cover before the crossfade.
     if (leaveSplashActive() && m_leaveSplashTex.valid()) {
-        const float alpha = (m_leaveSplashPhase == LeaveSplashPhase::Hold)
-            ? 1.f
-            : m_leaveSplashFade;
-        // 1.02 → 1.0 scale punch over ~0.2s (hold is short; finishes into fade).
-        float elapsed = 0.f;
-        if (m_leaveSplashPhase == LeaveSplashPhase::Hold)
-            elapsed = kLeaveSplashHoldDur - m_leaveSplashHoldRemaining;
-        else
-            elapsed = kLeaveSplashHoldDur
-                + (1.f - m_leaveSplashFade) * kLeaveSplashFadeDur;
-        constexpr float kPunchDur = 0.20f;
-        const float punchT = std::clamp(elapsed / kPunchDur, 0.f, 1.f);
-        const float scale = 1.f + 0.02f * (1.f - nxui::Easing::outCubic(punchT));
+        // Smoothstep the dissolve so mid-fade doesn't look like 2–3 hard steps
+        // when a frame hitch still eats a chunk of linear alpha.
+        float alpha = 1.f;
+        if (m_leaveSplashPhase != LeaveSplashPhase::Hold) {
+            const float t = std::clamp(m_leaveSplashFade, 0.f, 1.f);
+            alpha = t * t * (3.f - 2.f * t);
+        }
+        float scale = 1.f;
+        // HOME suspend: 1.02 → 1.0 punch overlaps the dissolve (looks cooler).
+        // Close Software stays 1.0 — no zoom. Don't advance punch by icon-wait
+        // time — that finished the zoom under cover and killed the sync.
+        // Longer eased fade + Fade dt cap keep concurrent zoom+alpha smooth.
+        if (!m_heavyAppExitReturn) {
+            float elapsed = 0.f;
+            if (m_leaveSplashPhase == LeaveSplashPhase::Hold)
+                elapsed = leaveSplashHoldDur() - m_leaveSplashHoldRemaining;
+            else
+                elapsed = leaveSplashHoldDur()
+                    + (1.f - m_leaveSplashFade) * leaveSplashFadeDur();
+            constexpr float kPunchDur = 0.20f;
+            const float punchT = std::clamp(elapsed / kPunchDur, 0.f, 1.f);
+            scale = 1.f + 0.02f * (1.f - nxui::Easing::outCubic(punchT));
+        }
         // FB-captured splash — map into the current layout so portrait stays tall.
         ren.drawTextureFramebufferCover(&m_leaveSplashTex,
                                         nxui::Color::white().withAlpha(alpha),

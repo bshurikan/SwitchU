@@ -2536,12 +2536,9 @@ void WiiUMenuApp::wireGlobalActions() {
                 + i18n.tr("game.close_suffix", "?\nUnsaved progress will be lost."),
             {
                 {i18n.tr("button.cancel", "Cancel"), [this]() {}, true},
+                // closeOnPress=false: keep the confirm fully opaque until the
+                // menu-exit handoff kills us — a fade mid-close freezes half-dissolved.
                 {i18n.tr("button.close", "Close"),  [this]() {
-                    // Keep the visible suspended state until the daemon emits
-                    // ApplicationExited. Clearing it optimistically made a
-                    // failed termination indistinguishable from success.
-                    // Daemon terminate runs async now — keep HOME painting and
-                    // soft-land icons while Close Software finishes.
                     if (m_grid)
                         m_iconStreamer.startSoftLanding(3.0f, 1, 2.0f, 2);
                     if (m_settings) {
@@ -2550,7 +2547,7 @@ void WiiUMenuApp::wireGlobalActions() {
                             4.0f);
                     }
                     m_launcher.terminateApplication();
-                }, true}
+                }, false}
             },
             1,
             {}

@@ -92,6 +92,16 @@ inline Result cleanupHolder() {
 
 inline Result terminate(uint64_t timeoutNs = 15'000'000'000ULL);
 
+// Ask the menu library applet to exit without joining. Main loop picks up
+// holder finished via checkFinished() — used to drop the menu before Close
+// Software (RequestExit under a live menu freezes AM for forwarders + retail).
+inline Result requestExit() {
+    if (!g_holderCreated || !g_active || !appletHolderActive(&g_holder))
+        return 0;
+    switchu::FileLog::logCommit("[menu_la] requestExit (no join)");
+    return appletHolderRequestExit(&g_holder);
+}
+
 inline Result prepare() {
     const uint64_t startedAt = armGetSystemTick();
     if (g_holderCreated) {
