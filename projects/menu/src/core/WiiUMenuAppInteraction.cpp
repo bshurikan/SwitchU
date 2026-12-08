@@ -2083,7 +2083,18 @@ void WiiUMenuApp::showTileHoldContextMenu() {
         });
         m_contextMenu->show(anchor, icon->title(), std::move(items));
     } else if (entry.isApplication()) {
-        const bool gifted = m_giftStore.isGifted(icon->titleId());
+        const std::uint64_t titleId = icon->titleId();
+        const bool gifted = m_giftStore.isGifted(titleId);
+        if (!gifted) {
+            items.push_back({
+                i18n.tr("game.rewrap_gift", "Rewrap gift"),
+                [this, titleId]() {
+                    if (m_contextMenu)
+                        m_contextMenu->hide();
+                    rewrapGift(titleId);
+                },
+            });
+        }
         items.push_back({
             i18n.tr("hint.options", "Options"),
             [this, icon, gifted]() {

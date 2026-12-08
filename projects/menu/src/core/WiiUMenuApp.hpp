@@ -216,7 +216,7 @@ private:
     void syncFolderHeader();
     void createFolder(int targetSlot = -1);
     void showAddContextMenu(int targetSlot, const nxui::Rect& anchor);
-    // Touch hold on a HOME tile: compact popup (Move / Options), not full screens.
+    // Touch hold on a HOME tile: compact popup (Move / Rewrap / Options).
     void showTileHoldContextMenu();
     void showWidgetTypeMenu(int targetSlot, const nxui::Rect& anchor);
     void showWidgetSizeMenu(int targetSlot, const nxui::Rect& anchor,
