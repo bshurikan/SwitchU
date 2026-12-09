@@ -2065,6 +2065,21 @@ void WiiUMenuApp::createGameOptions() {
         });
     m_gameOptions->onClosed([this]() {
         m_navigator.routeDidClose(switchu::navigation::Route::GameOptions);
+        if (m_gameOptionsMembershipChanged) {
+            m_gameOptionsMembershipChanged = false;
+            saveMenuLayout();
+            if (m_openFolderId == 0) {
+                const std::uint64_t focusTarget =
+                    isTitleOnActiveHome(m_gameOptionsTitleId) ? m_gameOptionsTitleId : 0;
+                applyDisplayModel(buildRootFolderModel(), focusTarget, false);
+            } else {
+                const std::uint64_t focusTarget =
+                    m_folderStore.containsTitle(m_openFolderId, m_gameOptionsTitleId)
+                        ? m_gameOptionsTitleId
+                        : 0;
+                applyDisplayModel(buildOpenFolderModel(m_openFolderId), focusTarget, false);
+            }
+        }
         // After uninstall, forgetUninstalledTitle already parked focus (and may
         // have rewritten m_gameOptionsTitleId). Prefer the live grid cursor when
         // the original title is gone so we do not snap to the first tile.
@@ -4881,10 +4896,9 @@ void WiiUMenuApp::forgetUninstalledTitle(std::uint64_t titleId) {
     clearSlots(m_derivedPortraitSlots);
     clearSlots(m_lastProjectedSlots);
 
-    if (const std::uint32_t folderId = m_folderStore.folderForTitle(titleId)) {
-        m_folderStore.removeTitle(folderId, titleId);
-        m_folderStore.save();
-    }
+    m_folderStore.removeTitleFromAllFolders(titleId);
+    m_folderStore.clearHomeOverrides(titleId);
+    m_folderStore.save();
 
     m_gameSizes.erase(titleId);
     m_gameArtwork.erase(titleId);

@@ -126,6 +126,17 @@ void AppletLauncher::launchHomebrewNro(const char* path) {
     }
 }
 
+void AppletLauncher::launchHomebrewFullRam(uint64_t donorTitleId, AccountUid uid) {
+    DebugLog::log("[launcher] requesting Full-RAM homebrew via donor=0x%016lX",
+                  static_cast<unsigned long>(donorTitleId));
+    Result rc = switchu::menu::smi_cmd::launchHomebrewFullRam(donorTitleId, uid);
+    DebugLog::log("[launcher] Full-RAM homebrew rc=0x%X", rc);
+    if (R_SUCCEEDED(rc)) {
+        if (m_cb.playSfxModalHide) m_cb.playSfxModalHide();
+        if (m_cb.requestExit)      m_cb.requestExit();
+    }
+}
+
 void AppletLauncher::launchSwitchUManager() {
     launchHomebrewNro(switchu::smi::kManagerNroPath);
 }
@@ -221,6 +232,7 @@ void AppletLauncher::launchHomebrewNro(const char* path) {
     if (m_cb.playSfxModalHide) m_cb.playSfxModalHide();
     if (m_cb.requestExit)      m_cb.requestExit();
 }
+void AppletLauncher::launchHomebrewFullRam(uint64_t, AccountUid) {}
 void AppletLauncher::launchSwitchUManager() {
     launchHomebrewNro("sdmc:/switch/SwitchU-Manager/SwitchU-Manager.nro");
 }

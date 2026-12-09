@@ -275,6 +275,18 @@ static std::atomic<bool> g_terminateWorkerDone{false};
 // (same order as replace-before-launch).
 static bool g_pendingTerminateAfterMenuExit = false;
 static uint64_t g_pendingTerminateAfterMenuExitTitle = 0;
+// Active donor title ID overridden with nx-hbloader for Full-RAM hbmenu.
+static uint64_t g_fullRamHomebrewDonorId = 0;
+
+static void clearFullRamHomebrewEcs(const char* reason) {
+    if (g_fullRamHomebrewDonorId == 0)
+        return;
+    const uint64_t donor = g_fullRamHomebrewDonorId;
+    g_fullRamHomebrewDonorId = 0;
+    const Result rc = daemon::unregisterExternalContent(donor);
+    switchu::FileLog::log("[homebrew-fullram] clear ECS donor=0x%016lX reason=%s rc=0x%X",
+                          donor, reason ? reason : "-", rc);
+}
 static Event g_generalChannelEvent{};
 static bool g_generalChannelEventReady = false;
 static std::atomic<bool> g_eventRefreshPending{false};
@@ -341,6 +353,14 @@ static const char* g_lastMenuLaunchSource = "unknown";
 static s32      g_lastRecordCount = 0;
 static uint64_t g_lastRecordTids[1024] = {};
 static uint32_t g_lastViewFlags[1024]  = {};
+static uint64_t g_lastRecordUpdated[1024] = {};
+static uint16_t g_lastRecordMeta[1024] = {};
+static bool     g_lastRecordSnapshotValid = false;
+static bool     g_viewsFlagChangedSinceCatalog = false;
+
+static inline uint16_t packRecordMeta(const switchu::ns::ExtApplicationRecord& r) {
+    return static_cast<uint16_t>((static_cast<uint16_t>(r.last_event) << 8) | r.attributes);
+}
 
 static constexpr s32 kMaxTrackedApplicationRecords = 1024;
 static constexpr s32 kApplicationRecordChunkCount = 30;
@@ -417,6 +437,10 @@ static bool shouldDeferViewPolling() {
     // yields FG, shouldDefer would otherwise go false and a ~1.6s rebuild can
     // starve ChangeIntoForeground (AUDIT-SWITCHU-PERF #1).
     if (g_pendingHomeMenuLaunch)
+        return true;
+    // Never stall the daemon main thread while SwitchU menu is still booting
+    // (delays MenuReady and stretches return/leave-splash on large libraries).
+    if (daemon::menu_la::isActive() && !g_menuReadyThisSession)
         return true;
     return daemon::app::isRunning() &&
            daemon::app::hasForeground() &&
@@ -928,11 +952,17 @@ static bool finishCatalogRebuild(CatalogRebuildCtx& ctx, bool* outChanged) {
     for (s32 i = 0; i < count; ++i) {
         g_lastRecordTids[i] = records[i].id;
         g_lastViewFlags[i] = views[i].flags;
+        g_lastRecordUpdated[i] = records[i].last_updated;
+        g_lastRecordMeta[i] = packRecordMeta(records[i]);
     }
     for (s32 i = count; i < prevCount && i < kMaxTrackedApplicationRecords; ++i) {
         g_lastRecordTids[i] = 0;
         g_lastViewFlags[i] = 0;
+        g_lastRecordUpdated[i] = 0;
+        g_lastRecordMeta[i] = 0;
     }
+    g_lastRecordSnapshotValid = (count > 0);
+    g_viewsFlagChangedSinceCatalog = false;
 
     bool writeSkipped = false;
     const bool ok = writeAppCatalogFile(&writeSkipped);
@@ -1870,56 +1900,169 @@ static void openMenuFromHome(const char* source) {
     }
 }
 
-static bool sendViewFlagsUpdates() {
+static bool sendViewFlagsUpdates(bool* outStopPolling = nullptr) {
+    if (outStopPolling)
+        *outStopPolling = false;
+
     std::vector<switchu::ns::ExtApplicationRecord> records;
     if (!listApplicationRecords(records, "views"))
         return false;
 
-    std::vector<switchu::ns::ExtApplicationView> views;
-    queryApplicationViews(records, views, "views");
-
     const s32 count = static_cast<s32>(records.size());
 
-    if (count != g_lastRecordCount) {
-        const s32 prevCount = g_lastRecordCount;
+    if (!g_lastRecordSnapshotValid || count != g_lastRecordCount) {
         switchu::FileLog::log("[views] title count changed %d -> %d, full reload needed",
                               g_lastRecordCount, count);
-
-        for (s32 i = 0; i < count; ++i) {
-            g_lastRecordTids[i] = records[i].id;
-            g_lastViewFlags[i]  = views[i].flags;
-        }
-        for (s32 i = count; i < prevCount && i < kMaxTrackedApplicationRecords; ++i) {
-            g_lastRecordTids[i] = 0;
-            g_lastViewFlags[i]  = 0;
-        }
-        g_lastRecordCount = count;
-
+        g_lastRecordSnapshotValid = false;
+        g_appCatalogRefreshPending.store(true);
         return true;
     }
 
-    int pushed = 0;
+    // Build lookup from previous snapshot so we only query NS views for titles
+    // whose record metadata actually changed (or that are downloading / on a
+    // gamecard). Avoids stalling the daemon main thread for 18-22s on 500+
+    // title libraries every time a game launches or exits.
+    struct PrevEntry {
+        uint32_t flags;
+        uint64_t updated;
+        uint16_t meta;
+    };
+    std::unordered_map<uint64_t, PrevEntry> prevMap;
+    prevMap.reserve(static_cast<std::size_t>(g_lastRecordCount) * 2 + 1);
+    for (s32 j = 0; j < g_lastRecordCount; ++j) {
+        prevMap[g_lastRecordTids[j]] = PrevEntry{
+            g_lastViewFlags[j], g_lastRecordUpdated[j], g_lastRecordMeta[j]};
+    }
+
+    std::vector<switchu::ns::ExtApplicationRecord> deltaRecords;
+    std::vector<s32> deltaIndices;
+    std::vector<uint32_t> resolvedFlags(static_cast<std::size_t>(count), 0);
+    bool anyDownloading = false;
+
     for (s32 i = 0; i < count; ++i) {
-        uint32_t newFlags = views[i].flags;
-        uint32_t oldFlags = 0;
-        for (s32 j = 0; j < g_lastRecordCount; ++j) {
-            if (g_lastRecordTids[j] == records[i].id) {
-                oldFlags = g_lastViewFlags[j];
-                break;
+        const auto it = prevMap.find(records[i].id);
+        if (it == prevMap.end()) {
+            switchu::FileLog::log("[views] new title 0x%016lX detected, full reload needed",
+                                  static_cast<unsigned long>(records[i].id));
+            g_lastRecordSnapshotValid = false;
+            g_appCatalogRefreshPending.store(true);
+            return true;
+        }
+        const PrevEntry& prev = it->second;
+        resolvedFlags[static_cast<std::size_t>(i)] = prev.flags;
+        const bool isDownloading =
+            switchu::ns::viewHasFlag(prev.flags, switchu::ns::AppViewFlag_IsDownloading);
+        const bool isGameCard =
+            switchu::ns::viewHasFlag(prev.flags, switchu::ns::AppViewFlag_IsGameCard);
+        if (isDownloading)
+            anyDownloading = true;
+        const uint16_t curMeta = packRecordMeta(records[i]);
+        if (records[i].last_updated != prev.updated || curMeta != prev.meta ||
+            isDownloading || isGameCard) {
+            deltaRecords.push_back(records[i]);
+            deltaIndices.push_back(i);
+        }
+    }
+
+    int pushed = 0;
+    if (!deltaRecords.empty()) {
+        std::vector<switchu::ns::ExtApplicationView> deltaViews;
+        if (queryApplicationViews(deltaRecords, deltaViews, "views")) {
+            for (std::size_t k = 0; k < deltaRecords.size(); ++k) {
+                const s32 idx = deltaIndices[k];
+                const uint32_t oldFlags = resolvedFlags[static_cast<std::size_t>(idx)];
+                const uint32_t newFlags = deltaViews[k].flags;
+                resolvedFlags[static_cast<std::size_t>(idx)] = newFlags;
+                if (switchu::ns::viewHasFlag(newFlags, switchu::ns::AppViewFlag_IsDownloading))
+                    anyDownloading = true;
+                if (newFlags != oldFlags) {
+                    pushNotification(smi::MenuMessage::AppViewFlagsUpdate,
+                                     deltaRecords[k].id, newFlags);
+                    ++pushed;
+                }
             }
         }
-        if (newFlags != oldFlags) {
-            pushNotification(smi::MenuMessage::AppViewFlagsUpdate,
-                             records[i].id, newFlags);
-            ++pushed;
-        }
-        g_lastRecordTids[i] = records[i].id;
-        g_lastViewFlags[i]  = newFlags;
+    }
+
+    for (s32 i = 0; i < count; ++i) {
+        g_lastRecordTids[i]    = records[i].id;
+        g_lastViewFlags[i]     = resolvedFlags[static_cast<std::size_t>(i)];
+        g_lastRecordUpdated[i] = records[i].last_updated;
+        g_lastRecordMeta[i]    = packRecordMeta(records[i]);
     }
     g_lastRecordCount = count;
 
-    switchu::FileLog::log("[views] checked %d titles, pushed %d flag updates",
-                          count, pushed);
+    if (pushed > 0)
+        g_viewsFlagChangedSinceCatalog = true;
+    if (outStopPolling && pushed == 0 && !anyDownloading)
+        *outStopPolling = true;
+
+    switchu::FileLog::log("[views] checked %d titles (delta=%zu), pushed %d flag updates",
+                          count, deltaRecords.size(), pushed);
+    return false;
+}
+
+static bool recordEventNeedsCatalogRebuild() {
+    if (!g_lastRecordSnapshotValid || g_lastRecordCount <= 0)
+        return true;
+    if (g_viewsFlagChangedSinceCatalog)
+        return true;
+
+    std::vector<switchu::ns::ExtApplicationRecord> records;
+    if (!listApplicationRecords(records, "catalog-check"))
+        return true;
+
+    const s32 count = static_cast<s32>(records.size());
+    if (count != g_lastRecordCount)
+        return true;
+
+    struct PrevEntry {
+        uint32_t flags;
+        uint64_t updated;
+        uint16_t meta;
+    };
+    std::unordered_map<uint64_t, PrevEntry> prevMap;
+    prevMap.reserve(static_cast<std::size_t>(g_lastRecordCount) * 2 + 1);
+    for (s32 j = 0; j < g_lastRecordCount; ++j) {
+        prevMap[g_lastRecordTids[j]] = PrevEntry{
+            g_lastViewFlags[j], g_lastRecordUpdated[j], g_lastRecordMeta[j]};
+    }
+
+    std::vector<switchu::ns::ExtApplicationRecord> deltaRecords;
+    std::vector<uint32_t> deltaOldFlags;
+    for (s32 i = 0; i < count; ++i) {
+        const auto it = prevMap.find(records[i].id);
+        if (it == prevMap.end())
+            return true;
+        const PrevEntry& prev = it->second;
+        if (records[i].last_updated != prev.updated ||
+            packRecordMeta(records[i]) != prev.meta) {
+            deltaRecords.push_back(records[i]);
+            deltaOldFlags.push_back(prev.flags);
+        }
+    }
+
+    if (!deltaRecords.empty()) {
+        std::vector<switchu::ns::ExtApplicationView> deltaViews;
+        if (!queryApplicationViews(deltaRecords, deltaViews, "catalog-check"))
+            return true;
+        for (std::size_t k = 0; k < deltaRecords.size(); ++k) {
+            if (deltaViews[k].flags != deltaOldFlags[k])
+                return true;
+        }
+        // Update stored record timestamps/meta so subsequent checks stay idle.
+        for (s32 i = 0; i < count; ++i) {
+            const auto it = prevMap.find(records[i].id);
+            g_lastRecordTids[i]    = records[i].id;
+            g_lastViewFlags[i]     = it->second.flags;
+            g_lastRecordUpdated[i] = records[i].last_updated;
+            g_lastRecordMeta[i]    = packRecordMeta(records[i]);
+        }
+    }
+
+    switchu::FileLog::log(
+        "[catalog] skipped redundant record-event rebuild (%d titles unchanged, delta=%zu)",
+        count, deltaRecords.size());
     return false;
 }
 
@@ -2540,6 +2683,20 @@ static void handleMenuCommand() {
         break;
     }
 
+    case smi::SystemMessage::LaunchHomebrewFullRam: {
+        auto args = reader.pop<smi::LaunchAppArgs>();
+        daemon::SystemAction action{};
+        action.type = daemon::SystemActionType::LaunchHomebrewFullRam;
+        action.requestId = requestId;
+        action.titleId = args.title_id;
+        std::memcpy(&action.uid, args.user_uid, sizeof(action.uid));
+        result = g_actionQueue.enqueue(action);
+        recordOperationResult(requestId, msg, result, action.titleId);
+        switchu::FileLog::log("[smi] queued Full-RAM homebrew donor=0x%016lX (actions=%zu)",
+                              action.titleId, g_actionQueue.size());
+        break;
+    }
+
     case smi::SystemMessage::EnterSleep:
         startPowerSequence("smi-sleep", smi::SystemMessage::EnterSleep);
         break;
@@ -2683,6 +2840,7 @@ static bool handleAction(daemon::SystemAction& action) {
     switchu::FileLog::log("[action] handling type=%u", (u32)action.type);
     switch (action.type) {
         case daemon::SystemActionType::LaunchApplication: {
+            clearFullRamHomebrewEcs("launch-app");
             if (switchu::pctl_honor::shouldBlockApplicationStart()) {
                 switchu::FileLog::log(
                     "[action] launch blocked by pctl tid=0x%016lX", action.titleId);
@@ -2851,6 +3009,44 @@ static bool handleAction(daemon::SystemAction& action) {
             return true;
         }
 
+        case daemon::SystemActionType::LaunchHomebrewFullRam: {
+            clearFullRamHomebrewEcs("re-launch");
+            const uint64_t donor = action.titleId;
+            if (donor == 0) {
+                recordOperationResult(action.requestId,
+                                      smi::SystemMessage::LaunchHomebrewFullRam,
+                                      MAKERESULT(Module_Libnx, LibnxError_BadInput), 0);
+                daemon::menu_la::launch(smi::MenuStartMode::AppletReturn,
+                                        buildSystemStatus());
+                return true;
+            }
+            Result rc = daemon::unregisterExternalContent(donor);
+            switchu::FileLog::log("[homebrew-fullram] clear prior ECS donor=0x%016lX rc=0x%X",
+                                  donor, rc);
+            rc = daemon::registerExternalContent(donor, smi::kHomebrewAppLoaderExefsPath);
+            if (R_FAILED(rc)) {
+                switchu::FileLog::log("[homebrew-fullram] ECS register FAIL donor=0x%016lX rc=0x%X",
+                                      donor, rc);
+                recordOperationResult(action.requestId,
+                                      smi::SystemMessage::LaunchHomebrewFullRam, rc, donor);
+                daemon::menu_la::launch(smi::MenuStartMode::AppletReturn,
+                                        buildSystemStatus());
+                return true;
+            }
+            g_fullRamHomebrewDonorId = donor;
+            rc = daemon::app::launch(donor, action.uid);
+            recordOperationResult(action.requestId,
+                                  smi::SystemMessage::LaunchHomebrewFullRam, rc, donor);
+            if (R_FAILED(rc)) {
+                switchu::FileLog::log("[homebrew-fullram] launch FAIL donor=0x%016lX rc=0x%X",
+                                      donor, rc);
+                clearFullRamHomebrewEcs("launch-fail");
+                daemon::menu_la::launch(smi::MenuStartMode::AppletReturn,
+                                        buildSystemStatus());
+            }
+            return true;
+        }
+
         case daemon::SystemActionType::OpenAlbum: {
             const u8 albumArg = AlbumLaArg_ShowAllAlbumFilesForHomeMenu;
             Result rc = launchLibraryApplet(AppletId_LibraryAppletPhotoViewer,
@@ -3012,19 +3208,21 @@ static void mainLoop() {
         !shouldDeferCatalogRebuild() && catalogHoldRemainingNs() == 0) {
         g_appCatalogRefreshPending.store(false);
         clearCatalogHold();
-        if (g_catalogViewsStarted) {
-            if (startAsyncCatalogRebuild("record-event"))
-                didWork = true;
-        } else {
-            bool catalogChanged = false;
-            if (rebuildAppCatalog("record-event", &catalogChanged)) {
-                if (catalogChanged) {
-                    if (daemon::menu_la::isActive())
-                        pushNotification(smi::MenuMessage::AppRecordsChanged);
-                    else
-                        g_catalogChangedWhileMenuAway.store(true);
+        if (recordEventNeedsCatalogRebuild()) {
+            if (g_catalogViewsStarted) {
+                if (startAsyncCatalogRebuild("record-event"))
+                    didWork = true;
+            } else {
+                bool catalogChanged = false;
+                if (rebuildAppCatalog("record-event", &catalogChanged)) {
+                    if (catalogChanged) {
+                        if (daemon::menu_la::isActive())
+                            pushNotification(smi::MenuMessage::AppRecordsChanged);
+                        else
+                            g_catalogChangedWhileMenuAway.store(true);
+                    }
+                    didWork = true;
                 }
-                didWork = true;
             }
         }
     }
@@ -3061,12 +3259,15 @@ static void mainLoop() {
     if (g_eventPollsRemaining > 0 && shouldDeferViewPolling()) {
         g_eventPollCountdown = kViewPollIntervalTicks;
     } else if (g_eventPollsRemaining > 0 && --g_eventPollCountdown == 0) {
-        bool needFullReload = sendViewFlagsUpdates();
+        bool stopPolling = false;
+        bool needFullReload = sendViewFlagsUpdates(&stopPolling);
         if (needFullReload) {
             if (daemon::menu_la::isActive())
                 pushNotification(smi::MenuMessage::AppRecordsChanged);
             else
                 g_catalogChangedWhileMenuAway.store(true);
+            g_eventPollsRemaining = 0;
+        } else if (stopPolling) {
             g_eventPollsRemaining = 0;
         } else {
             --g_eventPollsRemaining;
@@ -3182,6 +3383,7 @@ static void mainLoop() {
             switchu::FileLog::logCommit(
                 "[main] terminate after menu exit title=0x%016lX", closingId);
             const Result termRc = daemon::app::terminate();
+            clearFullRamHomebrewEcs("close-software");
             switchu::FileLog::logCommit(
                 "[main] terminate-after-menu-exit rc=0x%X — AppletReturn", termRc);
             restoreNormalPerformance("close-software");
@@ -3304,6 +3506,7 @@ static void mainLoop() {
     if (!g_terminateWorkerBusy.load(std::memory_order_acquire)
         && daemon::app::checkFinished()) {
         switchu::FileLog::log("[main] app exited");
+        clearFullRamHomebrewEcs("app-exit");
         restoreNormalPerformance("app-exit");
         if (g_pendingHomeMenuLaunch) {
             switchu::FileLog::log("[main] clearing pending HOME foreground handoff: app exited");
@@ -3744,6 +3947,7 @@ static bool finishTerminateWorker() {
     const Result rc = g_terminateWorkerResult;
     const uint64_t titleId = g_terminateWorkerTitleId;
     g_terminateWorkerBusy.store(false, std::memory_order_release);
+    clearFullRamHomebrewEcs("terminate-worker");
     switchu::FileLog::log("[app] terminate worker done title=0x%016lX rc=0x%X menu_active=%d",
                           titleId, rc, daemon::menu_la::isActive() ? 1 : 0);
     // Critical: when the menu stays resident through Close Software we never

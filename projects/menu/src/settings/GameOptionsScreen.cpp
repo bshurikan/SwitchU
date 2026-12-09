@@ -2,6 +2,7 @@
 #include <nxui/core/I18n.hpp>
 #include <nxui/core/Renderer.hpp>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 
 namespace {
@@ -41,6 +42,19 @@ void GameOptionsScreen::refreshArtworkPresence(bool hasHero, bool hasLogo, bool 
     m_game.hasPosterWideArt = hasPosterWide;
     m_game.hasHeroPresentation = hasHeroPresentation;
     m_game.hasSquareCoverArt = hasSquareCover;
+    if (!m_active && !m_animating)
+        return;
+    rebuildTabsPreservingFocus();
+}
+
+void GameOptionsScreen::refreshFolderMembership(bool onLandscapeHome,
+                                                bool onPortraitHome,
+                                                bool separatePortraitLayout,
+                                                std::vector<FolderEntry> folders) {
+    m_game.onLandscapeHome = onLandscapeHome;
+    m_game.onPortraitHome = onPortraitHome;
+    m_game.separatePortraitLayout = separatePortraitLayout;
+    m_game.folders = std::move(folders);
     if (!m_active && !m_animating)
         return;
     rebuildTabsPreservingFocus();
@@ -266,7 +280,213 @@ void GameOptionsScreen::buildTabs() {
                       ArtworkKind::SquareCover, m_game.hasSquareCoverArt);
     m_tabs.push_back(std::move(artwork));
 
-    // Information last — metadata after the everyday Data / Tile / SteamGridDB tabs.
+    // Folders second-to-last (4/5 on HOME, 3/4 when Tile Size is hidden).
+    {
+        Tab foldersTab;
+        foldersTab.name = i18n.tr("game.folders", "Folders");
+        foldersTab.glyph = TabGlyph::Folders;
+
+        int activeMemberships = 0;
+        if (m_game.onLandscapeHome)
+            ++activeMemberships;
+        if (m_game.separatePortraitLayout && m_game.onPortraitHome)
+            ++activeMemberships;
+        for (const auto& entry : m_game.folders) {
+            if (entry.member)
+                ++activeMemberships;
+        }
+        const std::string requiredDesc = i18n.tr(
+            "game.folders.min_one_desc",
+            "Required: software must stay in at least one location.");
+
+        {
+            SettingItem sec;
+            sec.type = ItemType::Section;
+            sec.label = i18n.tr("game.folders.home_section", "Home Screen");
+            foldersTab.items.push_back(std::move(sec));
+        }
+
+        {
+            const bool locked = m_game.onLandscapeHome && activeMemberships <= 1;
+            SettingItem land;
+            land.label = m_game.separatePortraitLayout
+                ? i18n.tr("game.folders.landscape_home", "Landscape Home")
+                : i18n.tr("game.folders.home", "Home Screen");
+            land.description = locked
+                ? requiredDesc
+                : i18n.tr("game.folders.landscape_home_desc",
+                          "Show this software on the landscape HOME screen.");
+            land.type = ItemType::Toggle;
+            land.boolVal = m_game.onLandscapeHome;
+            land.anim01 = land.boolVal ? 1.f : 0.f;
+            land.enabled = !locked;
+            land.onChange = [this](SettingItem& self) {
+                if (m_landscapeHomeCb)
+                    m_landscapeHomeCb(self.boolVal);
+            };
+            foldersTab.items.push_back(std::move(land));
+        }
+
+        {
+            SettingItem sep;
+            sep.label = i18n.tr("settings.display.separate_portrait_layout",
+                                "Separate Portrait Layout");
+            sep.description = i18n.tr(
+                "settings.display.separate_portrait_layout_desc",
+                "Organize HOME tiles independently in portrait.");
+            sep.type = ItemType::Toggle;
+            sep.boolVal = m_game.separatePortraitLayout;
+            sep.anim01 = sep.boolVal ? 1.f : 0.f;
+            sep.onChange = [this](SettingItem& self) {
+                if (m_separatePortraitLayoutCb)
+                    m_separatePortraitLayoutCb(self.boolVal);
+            };
+            foldersTab.items.push_back(std::move(sep));
+        }
+
+        {
+            const bool portVal = m_game.separatePortraitLayout
+                ? m_game.onPortraitHome
+                : m_game.onLandscapeHome;
+            const bool locked = m_game.separatePortraitLayout
+                && m_game.onPortraitHome && activeMemberships <= 1;
+            SettingItem port;
+            port.label = i18n.tr("game.folders.portrait_home", "Portrait Home");
+            if (!m_game.separatePortraitLayout) {
+                port.description = i18n.tr(
+                    "game.folders.portrait_home_disabled_desc",
+                    "Enable Separate Portrait Layout to customize portrait HOME.");
+            } else if (locked) {
+                port.description = requiredDesc;
+            } else {
+                port.description = i18n.tr(
+                    "game.folders.portrait_home_desc",
+                    "Show this software on the portrait HOME screen.");
+            }
+            port.type = ItemType::Toggle;
+            port.indentLevel = 1;
+            port.boolVal = portVal;
+            port.anim01 = port.boolVal ? 1.f : 0.f;
+            port.enabled = m_game.separatePortraitLayout && !locked;
+            port.onChange = [this](SettingItem& self) {
+                if (m_portraitHomeCb)
+                    m_portraitHomeCb(self.boolVal);
+            };
+            foldersTab.items.push_back(std::move(port));
+        }
+
+        {
+            SettingItem sec;
+            sec.type = ItemType::Section;
+            sec.label = i18n.tr("game.folders.list_section", "Folders");
+            foldersTab.items.push_back(std::move(sec));
+        }
+
+        if (m_game.folders.empty()) {
+            SettingItem empty;
+            empty.type = ItemType::Info;
+            empty.label = i18n.tr("game.folders.none", "No folders yet");
+            empty.description = i18n.tr(
+                "game.folders.none_desc",
+                "Create a folder from HOME to add this software to collections.");
+            foldersTab.items.push_back(std::move(empty));
+        } else {
+            if (m_game.folders.size() > 1) {
+                SettingItem sortRow;
+                sortRow.type = ItemType::Selector;
+                sortRow.label = i18n.tr("game.folders.sort", "Sort folders");
+                sortRow.description = i18n.tr(
+                    "game.folders.sort_desc",
+                    "Change how folders are ordered in this list.");
+                sortRow.options = {
+                    i18n.tr("game.folders.sort_az", "A - Z"),
+                    i18n.tr("game.folders.sort_za", "Z - A"),
+                    i18n.tr("game.folders.sort_selected", "Selected first"),
+                    i18n.tr("game.folders.sort_most", "Most titles"),
+                    i18n.tr("game.folders.sort_fewest", "Fewest titles"),
+                    i18n.tr("game.folders.sort_created", "Created"),
+                };
+                sortRow.intVal = std::clamp(m_game.folderSort, 0,
+                                            static_cast<int>(sortRow.options.size()) - 1);
+                sortRow.onChange = [this](SettingItem& self) {
+                    m_game.folderSort = std::clamp(self.intVal, 0, 5);
+                    if (m_folderSortCb)
+                        m_folderSortCb(m_game.folderSort);
+                    rebuildTabsPreservingFocus();
+                };
+                foldersTab.items.push_back(std::move(sortRow));
+            }
+
+            std::vector<FolderEntry> sorted = m_game.folders;
+            auto cmpNameAsc = [](const FolderEntry& a, const FolderEntry& b) {
+                const std::size_t len = std::min(a.name.size(), b.name.size());
+                for (std::size_t i = 0; i < len; ++i) {
+                    const unsigned char ca = static_cast<unsigned char>(
+                        std::tolower(static_cast<unsigned char>(a.name[i])));
+                    const unsigned char cb = static_cast<unsigned char>(
+                        std::tolower(static_cast<unsigned char>(b.name[i])));
+                    if (ca != cb) return ca < cb;
+                }
+                if (a.name.size() != b.name.size())
+                    return a.name.size() < b.name.size();
+                return a.id < b.id;
+            };
+            const int sortMode = std::clamp(m_game.folderSort, 0, 5);
+            std::sort(sorted.begin(), sorted.end(), [&](const FolderEntry& a, const FolderEntry& b) {
+                switch (sortMode) {
+                    case 1: // Z - A
+                        return cmpNameAsc(b, a);
+                    case 2: // Selected first
+                        if (a.member != b.member) return a.member > b.member;
+                        return cmpNameAsc(a, b);
+                    case 3: // Most titles
+                        if (a.titleCount != b.titleCount) return a.titleCount > b.titleCount;
+                        return cmpNameAsc(a, b);
+                    case 4: // Fewest titles
+                        if (a.titleCount != b.titleCount) return a.titleCount < b.titleCount;
+                        return cmpNameAsc(a, b);
+                    case 5: // Created (folder ID)
+                        return a.id < b.id;
+                    default: // A - Z
+                        return cmpNameAsc(a, b);
+                }
+            });
+
+            for (const auto& entry : sorted) {
+                const bool locked = entry.member && activeMemberships <= 1;
+                const bool fullBlocked = !entry.member && entry.full;
+                SettingItem item;
+                item.label = entry.name;
+                item.type = ItemType::Toggle;
+                item.halfWidth = true;
+                item.boolVal = entry.member;
+                item.anim01 = item.boolVal ? 1.f : 0.f;
+                item.enabled = !locked && !fullBlocked;
+                if (fullBlocked) {
+                    item.description = i18n.tr("game.folders.full_desc", "Folder is full.");
+                } else if (locked) {
+                    item.description = requiredDesc;
+                } else if (entry.titleCount == 0) {
+                    item.description = i18n.tr("game.folders.empty_desc", "Empty folder");
+                } else {
+                    char buf[64]{};
+                    std::snprintf(buf, sizeof(buf),
+                                  entry.titleCount == 1 ? "%zu title" : "%zu titles",
+                                  entry.titleCount);
+                    item.description = buf;
+                }
+                const std::uint32_t folderId = entry.id;
+                item.onChange = [this, folderId](SettingItem& self) {
+                    if (m_folderMembershipCb)
+                        m_folderMembershipCb(folderId, self.boolVal);
+                };
+                foldersTab.items.push_back(std::move(item));
+            }
+        }
+        m_tabs.push_back(std::move(foldersTab));
+    }
+
+    // Information last — metadata after the everyday Data / Tile / SteamGridDB / Folders tabs.
     Tab info;
     info.name = i18n.tr("game.information", "Information");
     info.glyph = TabGlyph::About;

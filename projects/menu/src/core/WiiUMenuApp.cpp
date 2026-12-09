@@ -1830,6 +1830,37 @@ void WiiUMenuApp::ensurePortraitLayoutEditable() {
     (void)wasSeparate;
 }
 
+bool WiiUMenuApp::isTitleOnLandscapeHome(std::uint64_t titleId) const {
+    return m_folderStore.isOnHome(
+        titleId, switchu::folders::FolderStore::HomeSurface::Landscape);
+}
+
+bool WiiUMenuApp::isTitleOnPortraitHome(std::uint64_t titleId) const {
+    if (!m_config.separatePortraitLayout)
+        return isTitleOnLandscapeHome(titleId);
+    return m_folderStore.isOnHome(
+        titleId, switchu::folders::FolderStore::HomeSurface::Portrait);
+}
+
+bool WiiUMenuApp::isTitleOnActiveHome(std::uint64_t titleId) const {
+    return m_homeLayout.isPortrait()
+        ? isTitleOnPortraitHome(titleId)
+        : isTitleOnLandscapeHome(titleId);
+}
+
+bool WiiUMenuApp::ensureAllTitlesHaveMembership() {
+    std::vector<std::uint64_t> ids;
+    ids.reserve(m_allApps.size());
+    for (const auto& app : m_allApps) {
+        if (app.titleId != 0 && app.isApplication())
+            ids.push_back(app.titleId);
+    }
+    if (!m_folderStore.ensureAllMinimumMemberships(ids, m_config.separatePortraitLayout))
+        return false;
+    m_folderStore.save();
+    return true;
+}
+
 void WiiUMenuApp::setSeparatePortraitLayout(bool enabled) {
     if (m_config.separatePortraitLayout == enabled)
         return;
@@ -1837,15 +1868,28 @@ void WiiUMenuApp::setSeparatePortraitLayout(bool enabled) {
     m_config.save();
     if (enabled) {
         if (m_portraitLayoutSlots.empty()) {
+            m_folderStore.seedPortraitOverridesFromLandscape();
+            m_folderStore.save();
             refreshDerivedPortraitLayout();
             m_portraitLayoutSlots = m_derivedPortraitSlots;
             m_layoutDirty = true;
             saveMenuLayout();
         }
-    } else if (m_homeLayout.isPortrait()) {
-        // Fall back to landscape-derived projection; keep portraitSlots stored
-        // so re-enabling restores the user's portrait arrangement.
-        refreshDerivedPortraitLayout();
+    } else {
+        // Any title whose only membership was Portrait Home must not vanish
+        // when Portrait falls back to Landscape.
+        ensureAllTitlesHaveMembership();
+        if (m_homeLayout.isPortrait()) {
+            // Fall back to landscape-derived projection; keep portraitSlots stored
+            // so re-enabling restores the user's portrait arrangement.
+            refreshDerivedPortraitLayout();
+        }
+    }
+    if (m_settings) {
+        m_settings->setHomeOrientationState(m_config.homeOrientation,
+                                            m_config.homeOrientationButton,
+                                            m_config.homeOrientationCycle,
+                                            m_config.separatePortraitLayout);
     }
     if (m_openFolderId == 0 && m_grid && !m_allApps.empty())
         reflowHomeGrid();
@@ -2902,13 +2946,24 @@ void WiiUMenuApp::composeRootPending(std::vector<PendingApp>& apps) {
         m_allApps.push_back(std::move(entry));
     }
     normalizeWidgetPlacements();
+    ensureAllTitlesHaveMembership();
 
     std::unordered_map<uint64_t, PendingApp> byId;
     byId.reserve(apps.size() + m_folderStore.all().size() + m_widgetStore.all().size());
     std::vector<uint64_t> itemOrder;
     itemOrder.reserve(apps.size() + m_folderStore.all().size() + m_widgetStore.all().size());
+    std::unordered_set<uint64_t> landAllowed;
+    landAllowed.reserve(apps.size() + m_folderStore.all().size() + m_widgetStore.all().size());
+    std::vector<uint64_t> landItemOrder;
+    landItemOrder.reserve(apps.size() + m_folderStore.all().size() + m_widgetStore.all().size());
     for (auto& app : apps) {
-        if (app.titleId != 0 && m_folderStore.folderForTitle(app.titleId) == 0) {
+        if (app.titleId == 0)
+            continue;
+        if (isTitleOnLandscapeHome(app.titleId)) {
+            landAllowed.insert(app.titleId);
+            landItemOrder.push_back(app.titleId);
+        }
+        if (isTitleOnActiveHome(app.titleId)) {
             const auto gameSize = switchu::widgets::demoteGameTileToFit(
                 gameGridSize(app.titleId, m_appLayoutMode), cols, rows);
             app.widgetColumns = gameSize.columns;
@@ -2934,6 +2989,8 @@ void WiiUMenuApp::composeRootPending(std::vector<PendingApp>& apps) {
             item.widgetColumns = folderSize.columns;
             item.widgetRows = folderSize.rows;
         }
+        landAllowed.insert(item.titleId);
+        landItemOrder.push_back(item.titleId);
         itemOrder.push_back(item.titleId);
         byId.emplace(item.titleId, std::move(item));
     }
@@ -2954,6 +3011,8 @@ void WiiUMenuApp::composeRootPending(std::vector<PendingApp>& apps) {
         item.widgetColumns = effectiveSize.columns;
         item.widgetRows = effectiveSize.rows;
         item.widgetAssetRef = widget.assetRef;
+        landAllowed.insert(item.titleId);
+        landItemOrder.push_back(item.titleId);
         itemOrder.push_back(item.titleId);
         byId.emplace(item.titleId, std::move(item));
     }
@@ -2963,18 +3022,18 @@ void WiiUMenuApp::composeRootPending(std::vector<PendingApp>& apps) {
     {
         std::vector<uint64_t>& land = m_layoutSlots;
         if (land.empty())
-            land = itemOrder;
+            land = landItemOrder;
         std::unordered_set<uint64_t> landPlaced;
-        landPlaced.reserve(byId.size());
+        landPlaced.reserve(landAllowed.size());
         for (auto& slotTid : land) {
             if (slotTid == 0) continue;
-            if (!byId.count(slotTid) || landPlaced.count(slotTid)) {
+            if (!landAllowed.count(slotTid) || landPlaced.count(slotTid)) {
                 slotTid = 0;
                 continue;
             }
             landPlaced.insert(slotTid);
         }
-        for (uint64_t itemId : itemOrder) {
+        for (uint64_t itemId : landItemOrder) {
             if (itemId == 0 || landPlaced.count(itemId)) continue;
             const std::size_t free = firstFreeSlot(
                 land, landCols, landPerPage, m_appLayoutMode == AppLayoutMode::Grid,
@@ -3183,8 +3242,16 @@ GridModel WiiUMenuApp::buildRootFolderModel() {
     const int landPerPage = std::max(1, landCols * landRows);
     const bool derivedPortrait = portraitLayoutDerived();
     std::unordered_map<std::uint64_t, AppEntry> entries;
+    std::unordered_set<std::uint64_t> landAllowed;
+    std::vector<std::uint64_t> landOrder;
     for (const auto& app : m_allApps) {
-        if (m_folderStore.folderForTitle(app.titleId) == 0) {
+        if (app.titleId == 0)
+            continue;
+        if (isTitleOnLandscapeHome(app.titleId)) {
+            landAllowed.insert(app.titleId);
+            landOrder.push_back(app.titleId);
+        }
+        if (isTitleOnActiveHome(app.titleId)) {
             AppEntry effective = app;
             const auto size = switchu::widgets::demoteGameTileToFit(
                 gameGridSize(app.titleId, m_appLayoutMode), columns, rows);
@@ -3210,6 +3277,8 @@ GridModel WiiUMenuApp::buildRootFolderModel() {
             entry.widgetColumns = size.columns;
             entry.widgetRows = size.rows;
         }
+        landAllowed.insert(entry.titleId);
+        landOrder.push_back(entry.titleId);
         entries.emplace(entry.titleId, std::move(entry));
     }
     for (const auto& widget : m_widgetStore.all()) {
@@ -3227,21 +3296,30 @@ GridModel WiiUMenuApp::buildRootFolderModel() {
         entry.widgetColumns = size.columns;
         entry.widgetRows = size.rows;
         entry.widgetAssetRef = widget.assetRef;
+        landAllowed.insert(entry.titleId);
+        landOrder.push_back(entry.titleId);
         entries.emplace(entry.titleId, std::move(entry));
     }
 
     const int perPage = std::max(1, columns * rows);
     // Maintain canonical landscape slots against Interface dims only.
     if (m_layoutSlots.empty()) {
-        for (const auto& app : m_allApps)
-            if (entries.count(app.titleId)) m_layoutSlots.push_back(app.titleId);
-        for (const auto& folder : m_folderStore.all())
-            m_layoutSlots.push_back(folderTitleId(folder.id));
-        for (const auto& widget : m_widgetStore.all())
-            m_layoutSlots.push_back(switchu::widgets::widgetTitleId(widget.id));
+        m_layoutSlots = landOrder;
     }
-    for (const auto& pair : entries) {
-        if (std::find(m_layoutSlots.begin(), m_layoutSlots.end(), pair.first) == m_layoutSlots.end()) {
+    {
+        std::unordered_set<std::uint64_t> landSeen;
+        for (auto& slotTid : m_layoutSlots) {
+            if (slotTid == 0) continue;
+            if (!landAllowed.count(slotTid) || landSeen.count(slotTid)) {
+                slotTid = 0;
+                m_layoutDirty = true;
+                continue;
+            }
+            landSeen.insert(slotTid);
+        }
+    }
+    for (const std::uint64_t itemId : landOrder) {
+        if (std::find(m_layoutSlots.begin(), m_layoutSlots.end(), itemId) == m_layoutSlots.end()) {
             const std::size_t free = firstFreeSlot(
                 m_layoutSlots, landCols, landPerPage,
                 m_appLayoutMode == AppLayoutMode::Grid,
@@ -3258,8 +3336,8 @@ GridModel WiiUMenuApp::buildRootFolderModel() {
                     return std::pair<int, int>{std::max(1, size.columns),
                                                std::max(1, size.rows)};
                 });
-            if (free >= m_layoutSlots.size()) m_layoutSlots.push_back(pair.first);
-            else m_layoutSlots[free] = pair.first;
+            if (free >= m_layoutSlots.size()) m_layoutSlots.push_back(itemId);
+            else m_layoutSlots[free] = itemId;
             m_layoutDirty = true;
         }
     }
@@ -3282,7 +3360,20 @@ GridModel WiiUMenuApp::buildRootFolderModel() {
             m_portraitLayoutSlots = m_derivedPortraitSlots;
             m_layoutDirty = true;
         }
-        // Keep separate portrait slots aware of newly installed titles.
+        // Remove titles unchecked from Portrait Home & dedupe.
+        {
+            std::unordered_set<std::uint64_t> portSeen;
+            for (auto& slotTid : m_portraitLayoutSlots) {
+                if (slotTid == 0) continue;
+                if (!entries.count(slotTid) || portSeen.count(slotTid)) {
+                    slotTid = 0;
+                    m_layoutDirty = true;
+                    continue;
+                }
+                portSeen.insert(slotTid);
+            }
+        }
+        // Keep separate portrait slots aware of newly installed / checked titles.
         for (const auto& pair : entries) {
             if (std::find(m_portraitLayoutSlots.begin(), m_portraitLayoutSlots.end(),
                           pair.first) != m_portraitLayoutSlots.end())
@@ -6747,7 +6838,8 @@ void WiiUMenuApp::resumeSuspendedApplication(std::uint64_t titleId,
 
 void WiiUMenuApp::activateApplication(GlossyIcon* source, AppEntry* entry,
                                       std::uint64_t titleId,
-                                      const std::string& launchTitle) {
+                                      const std::string& launchTitle,
+                                      bool skipCloseConfirm) {
     if (!source || titleId == 0) return;
 
     // Gift wrap: A unwraps in place — never launch / resume while wrapped.
@@ -6819,6 +6911,42 @@ void WiiUMenuApp::activateApplication(GlossyIcon* source, AppEntry* entry,
         focusManager().setFocus(m_dialog.get());
         return;
     }
+
+#ifdef SWITCHU_MENU
+    const std::uint64_t suspended = m_launcher.suspendedTitleId();
+    if (!skipCloseConfirm && suspended != 0 && suspended != titleId && m_dialog) {
+        std::string suspendedName = "Software";
+        for (const auto& app : m_allApps) {
+            if (app.titleId == suspended && !app.title.empty()) {
+                suspendedName = app.title;
+                break;
+            }
+        }
+        auto& i18n = nxui::I18n::instance();
+        const std::string targetName = launchTitle.empty()
+            ? i18n.tr("game.software", "this software")
+            : launchTitle;
+        m_dialogReturnFocus = source;
+        m_audio.playSfx(Sfx::ModalShow);
+        m_dialog->show(
+            i18n.tr("game.switch_title", "Close running software?"),
+            i18n.tr("game.close_prefix", "Close") + std::string(" ") + suspendedName
+                + i18n.tr("game.switch_to_mid", " to open ") + targetName
+                + i18n.tr("game.close_suffix", "?\nUnsaved progress will be lost."),
+            {
+                {i18n.tr("button.cancel", "Cancel"), [this]() {}, true},
+                {i18n.tr("album.fullram.close_open", "Close & Open"),
+                 [this, source, entry, titleId, launchTitle]() {
+                     activateApplication(source, entry, titleId, launchTitle, true);
+                 }, true},
+            },
+            1,
+            {}
+        );
+        focusManager().setFocus(m_dialog.get());
+        return;
+    }
+#endif
 
     // Launch zoom must match the on-grid tile: 1x1 → icon, 2x3 → tall poster,
     // 2x1/4x2 → landscape wide art. Never force a single-row poster onto other
@@ -8482,7 +8610,7 @@ void WiiUMenuApp::buildGrid() {
     SidebarManager::Actions sidebarActions;
 #ifdef SWITCHU_MENU
     sidebarActions.onAlbum = [this]() {
-        scheduleLeaveCapture([this]() { m_launcher.launchAlbum(); });
+        handleAlbumAction();
     };
     sidebarActions.onMiiEditor = [this]() {
         scheduleLeaveCapture([this]() { m_launcher.launchMiiEditor(); });
@@ -8579,6 +8707,15 @@ void WiiUMenuApp::buildGrid() {
     };
 
     m_sidebar.build(app().gpu(), app().renderer(), SD_ASSETS, sidebarActions);
+#ifdef SWITCHU_MENU
+    if (auto* albumBtn = m_sidebar.albumButton()) {
+        albumBtn->addAction(static_cast<uint64_t>(nxui::Button::Plus), [this]() {
+            if (handleAccessibilityToggleCombo())
+                return;
+            armHomeChordShortcut(HomeChordShortcut::Properties);
+        });
+    }
+#endif
     configureDynamicLineNavigation();
     if (!fastReturn)
         reloadSidebarIcons();
@@ -12174,6 +12311,8 @@ std::vector<WiiUMenuApp::ActionHint> WiiUMenuApp::buildScreenActionHints() {
         for (const auto& btn : m_sidebar.leftButtons()) {
             if (btn.get() == cur) {
                 add(buttonGlyph(nxui::Button::A), btn->label());
+                if (btn.get() == m_sidebar.albumButton())
+                    add(buttonGlyph(nxui::Button::Plus), i18n.tr("hint.options", "Options"));
                 break;
             }
         }

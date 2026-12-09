@@ -145,6 +145,10 @@ private:
     void refreshDerivedPortraitLayout();
     void ensurePortraitLayoutEditable();
     void setSeparatePortraitLayout(bool enabled);
+    bool isTitleOnLandscapeHome(std::uint64_t titleId) const;
+    bool isTitleOnPortraitHome(std::uint64_t titleId) const;
+    bool isTitleOnActiveHome(std::uint64_t titleId) const;
+    bool ensureAllTitlesHaveMembership();
     std::vector<std::uint64_t> packDenseLayout(
         const std::vector<std::uint64_t>& source,
         int sourceCols, int sourceRows,
@@ -220,6 +224,13 @@ private:
     void showAddContextMenu(int targetSlot, const nxui::Rect& anchor);
     // Touch hold on a HOME tile: compact popup (Move / Rewrap / Options).
     void showTileHoldContextMenu();
+    // Album button: default action (Applet / Full RAM / Menu), popup, and settings.
+    void handleAlbumAction();
+    void launchAlbumAppletMode();
+    void launchAlbumFullRamMode();
+    void showAlbumActionMenu();
+    void showAlbumSettingsDialog();
+    std::uint64_t resolveAlbumFullRamDonorTitleId() const;
     void showWidgetTypeMenu(int targetSlot, const nxui::Rect& anchor);
     void showWidgetSizeMenu(int targetSlot, const nxui::Rect& anchor,
                             switchu::widgets::WidgetType type);
@@ -271,7 +282,8 @@ private:
 #ifdef SWITCHU_MENU
     void activateApplication(GlossyIcon* source, AppEntry* entry,
                              std::uint64_t titleId,
-                             const std::string& launchTitle);
+                             const std::string& launchTitle,
+                             bool skipCloseConfirm = false);
     void resumeSuspendedApplication(std::uint64_t titleId,
                                     const std::string& launchTitle);
 #endif
@@ -1157,6 +1169,7 @@ private:
     int m_backgroundImageRetryAttempts = 0;
     bool m_forceThemeResourceReload   = false;
     std::uint64_t m_gameOptionsTitleId = 0;
+    bool m_gameOptionsMembershipChanged = false;
     std::uint32_t m_folderOptionsId = 0;
     nxui::Widget* m_contextMenuReturnFocus = nullptr;
     nxui::Widget* m_dialogReturnFocus = nullptr;

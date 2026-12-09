@@ -75,6 +75,8 @@ public:
         LockScreen,
         // Two stacked wide bars (Material view_agenda) — tile footprint picker.
         TileSize,
+        // Material folder — multi-folder title membership.
+        Folders,
     };
 
     // When iconFont is set, draws a Material Icon codepoint; else line-art fallback.
@@ -218,6 +220,8 @@ public:
         // When true, the row takes no height and is skipped for focus.
         bool                     hidden    = false;
         int                      indentLevel = 0;
+        // Pair consecutive halfWidth items into a 2-column compact grid.
+        bool                     halfWidth = false;
         float                    floatVal  = 0.f;
         int                      intVal    = 0;
         int                      sliderSteps = 20;
@@ -433,6 +437,17 @@ protected:
     nxui::Rect tabsRect(const nxui::Rect& panel) const;
     nxui::Rect contentRect() const;
     nxui::Rect contentRect(const nxui::Rect& panel) const;
+    struct ContentItemLayout {
+        nxui::Rect rect{};
+        float      rowTop = 0.f;
+        float      rowHeight = 0.f;
+        int        col = 0;
+        int        cols = 1;
+        int        rowIdx = 0;
+    };
+    void       computeContentLayout(const nxui::Rect& cr,
+                                    std::vector<ContentItemLayout>& out,
+                                    float* outTotalHeight = nullptr) const;
     float      contentTotalHeight() const;
     bool isPortraitCanvas() const {
         return m_canvasH > m_canvasW + 0.5f;

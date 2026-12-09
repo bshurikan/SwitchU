@@ -308,9 +308,11 @@ protected:
         syncCommon();
 
         nxui::Rect row = rect();
+        const float hInset = m_item.halfWidth ? 10.f : kHorizontalInset;
+        const float colGap = m_item.halfWidth ? 10.f : kColumnGap;
         const float indent = std::max(0, m_item.indentLevel) * kIndentStep;
-        float innerX = row.x + kHorizontalInset + indent;
-        float innerW = std::max(0.f, row.width - kHorizontalInset * 2.f - indent);
+        float innerX = row.x + hInset + indent;
+        float innerW = std::max(0.f, row.width - hInset * 2.f - indent);
         // Keep the selector pill at a normal width even when a preview sits beside it.
         float rightW = m_right->isVisible()
             ? std::clamp(preferredRightWidth(row.width), 0.f, innerW)
@@ -337,27 +339,28 @@ protected:
         float usedTrailing = 0.f;
         if (previewW > 0.f) usedTrailing += previewW;
         if (rightW > 0.f) usedTrailing += rightW;
-        if (previewW > 0.f && rightW > 0.f) usedTrailing += kColumnGap;
-        if (usedTrailing > 0.f) usedTrailing += kColumnGap;
+        if (previewW > 0.f && rightW > 0.f) usedTrailing += colGap;
+        if (usedTrailing > 0.f) usedTrailing += colGap;
 
         float leftW = std::max(0.f, innerW - usedTrailing);
 
         nxui::Rect leftRect = {innerX, row.y, leftW, row.height};
         float cursorX = innerX + leftW;
         if (usedTrailing > 0.f)
-            cursorX += kColumnGap;
+            cursorX += colGap;
 
         nxui::Rect previewRect = {cursorX, row.y, previewW, row.height};
         if (previewW > 0.f)
-            cursorX += previewW + kColumnGap;
+            cursorX += previewW + colGap;
         nxui::Rect rightRect = {cursorX, row.y, rightW, row.height};
 
         m_left->setRect(leftRect);
         m_right->setRect(rightRect);
 
+        const bool singleLineDesc = (m_item.indentLevel > 0 || m_item.halfWidth);
         if (m_cachedShowDesc && smallFont()) {
-            // Indented tree children stay one line so more options fit on screen.
-            const std::string fitted = (m_item.indentLevel > 0)
+            // Indented tree children & half-width cards stay one line so more options fit on screen.
+            const std::string fitted = singleLineDesc
                 ? fitTextToWidth(smallFont(), m_item.description, kDescScale,
                                  std::max(1.f, leftRect.width))
                 : fitTextToTwoLines(smallFont(), m_item.description, leftRect.width);
@@ -365,12 +368,19 @@ protected:
                 m_displayedDescription = fitted;
                 m_desc->setText(m_displayedDescription);
             }
-            m_descMeasure = (m_item.indentLevel > 0)
+            m_descMeasure = singleLineDesc
                 ? m_desc->measureText()
                 : m_desc->measureWrappedText(std::max(1.f, leftRect.width));
         }
 
-        if (m_item.wrapLabel)
+        if (m_item.halfWidth && !m_item.wrapLabel && font()) {
+            const std::string fittedLabel = fitTextToWidth(
+                font(), m_item.label, 0.94f, std::max(1.f, leftRect.width));
+            if (fittedLabel != m_label->text()) {
+                m_label->setText(fittedLabel);
+                m_labelMeasure = m_label->measureText();
+            }
+        } else if (m_item.wrapLabel)
             m_labelMeasure = m_label->measureWrappedText(std::max(1.f, leftRect.width));
 
         float totalTextH = m_labelMeasure.y;
@@ -945,11 +955,19 @@ public:
     }
 protected:
     float preferredRightWidth(float rowWidth) const override {
+        if (m_item.halfWidth)
+            return 52.f;
         return std::max(120.f, rowWidth * 0.42f);
     }
 
     void syncRight(const nxui::Rect& rightRect) override {
         const nxui::Theme* rowTheme = theme();
+        const float trackW = m_item.halfWidth ? 50.f : 64.f;
+        const float trackH = m_item.halfWidth ? 26.f : 32.f;
+        const float knobSz = m_item.halfWidth ? 20.f : 24.f;
+        const float pad    = m_item.halfWidth ? 3.f  : 4.f;
+        m_track->setCornerRadius(trackH * 0.5f);
+        m_knob->setCornerRadius(knobSz * 0.5f);
 
         float t = std::clamp(m_item.anim01, 0.f, 1.f);
         if (rowTheme) {
@@ -965,19 +983,19 @@ protected:
             m_track->setBaseColor(bg.withAlpha(a));
             m_knob->setBaseColor(nxui::Color(1.f, 1.f, 1.f, a));
         }
-        float travel = 64.f - 8.f - 24.f;
+        float travel = trackW - pad * 2.f - knobSz;
         nxui::Rect trackRect = {
-            rightRect.right() - 64.f,
-            rightRect.y + (rightRect.height - 32.f) * 0.5f,
-            64.f,
-            32.f
+            rightRect.right() - trackW,
+            rightRect.y + (rightRect.height - trackH) * 0.5f,
+            trackW,
+            trackH
         };
         m_track->setRect(trackRect);
         m_knob->setRect({
-            trackRect.x + 4.f + travel * t,
-            trackRect.y + 4.f,
-            24.f,
-            24.f
+            trackRect.x + pad + travel * t,
+            trackRect.y + pad,
+            knobSz,
+            knobSz
         });
     }
 private:

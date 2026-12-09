@@ -1353,20 +1353,52 @@ bool WiiUMenuApp::activateEditModeTarget() {
         && !switchu::widgets::isWidgetTitleId(m_editHeldTitleId)
         && m_editHeldTitleId != 0) {
         // Folder order lives in folders.json, not the HOME layoutSlots swap.
-        // Same-folder drops swap; inbound drops place without insert-shifting.
+        // Same-folder drops swap; inbound drops place without insert-shifting
+        // (and dedupe if the title is already in targetFolderId).
         const std::uint32_t targetFolderId = m_openFolderId;
-        if (!m_folderStore.placeTitle(targetFolderId, m_editHeldTitleId,
-                                      static_cast<std::size_t>(target)) ||
-            !saveFoldersOrReport("place_in_folder"))
+        const std::uint64_t titleId = m_editHeldTitleId;
+        const auto landSurface = switchu::folders::FolderStore::HomeSurface::Landscape;
+        const auto portSurface = switchu::folders::FolderStore::HomeSurface::Portrait;
+        const bool wasOnLand = m_folderStore.isOnHome(titleId, landSurface);
+        const bool wasOnPort = m_folderStore.isOnHome(titleId, portSurface);
+
+        if (!m_folderStore.placeTitle(targetFolderId, titleId,
+                                      static_cast<std::size_t>(target),
+                                      m_editOriginFolderId))
+            return false;
+
+        if (m_editOriginFolderId == 0) {
+            // Dragged from HOME into a folder: remove from the active HOME
+            // surface only (preserve the other orientation when separate).
+            if (m_config.separatePortraitLayout) {
+                if (m_homeLayout.isPortrait()) {
+                    m_folderStore.setOnHome(titleId, landSurface, wasOnLand);
+                    m_folderStore.setOnHome(titleId, portSurface, false);
+                } else {
+                    m_folderStore.setOnHome(titleId, landSurface, false);
+                    m_folderStore.setOnHome(titleId, portSurface, wasOnPort);
+                }
+            } else {
+                m_folderStore.setOnHome(titleId, landSurface, false);
+                m_folderStore.setOnHome(titleId, portSurface, false);
+            }
+        } else {
+            // Moved within or between folders: keep HOME memberships unchanged.
+            m_folderStore.setOnHome(titleId, landSurface, wasOnLand);
+            m_folderStore.setOnHome(titleId, portSurface, wasOnPort);
+        }
+
+        if (!saveFoldersOrReport("place_in_folder"))
             return false;
         refreshFolderPeekComposite(targetFolderId);
+        if (m_editOriginFolderId != 0 && m_editOriginFolderId != targetFolderId)
+            refreshFolderPeekComposite(m_editOriginFolderId);
 
         if (m_editOriginFolderId == 0 && m_editOriginRootSlot >= 0 &&
             m_editOriginRootSlot < static_cast<int>(mutableLayoutSlots().size())) {
             mutableLayoutSlots()[static_cast<std::size_t>(m_editOriginRootSlot)] = 0;
             m_layoutDirty = true;
         }
-        const std::uint64_t titleId = m_editHeldTitleId;
         exitEditMode();
         applyDisplayModel(buildOpenFolderModel(targetFolderId), titleId, false);
         m_audio.playSfx(Sfx::ConfirmPositive);
@@ -1374,8 +1406,8 @@ bool WiiUMenuApp::activateEditModeTarget() {
     }
 
     // Dropping a game carried out of a folder back onto HOME takes it out of
-    // the folder. Grid mode needs an empty cell to land in; single-row has no
-    // empty slots at all, so any tile is a valid destination there.
+    // that folder. If the title already lives on the active HOME, dedupe (just
+    // drop the folder membership); otherwise place it at the target HOME slot.
     const bool dropIntoRootSlot =
         targetEntry.kind == GridEntryKind::Empty
         && target < static_cast<int>(mutableLayoutSlots().size());
@@ -1383,14 +1415,35 @@ bool WiiUMenuApp::activateEditModeTarget() {
     if (m_openFolderId == 0 && m_editOriginFolderId != 0 &&
         m_editHeldTitleId < kFolderTitleIdPrefix &&
         (dropIntoRootSlot || dropAtRootRow)) {
-        if (!m_folderStore.removeTitle(m_editOriginFolderId, m_editHeldTitleId) ||
-            !saveFoldersOrReport("move_out_of_folder"))
+        const std::uint64_t titleId = m_editHeldTitleId;
+        const auto landSurface = switchu::folders::FolderStore::HomeSurface::Landscape;
+        const auto portSurface = switchu::folders::FolderStore::HomeSurface::Portrait;
+        const bool wasOnLand = m_folderStore.isOnHome(titleId, landSurface);
+        const bool wasOnPort = m_folderStore.isOnHome(titleId, portSurface);
+        const bool alreadyOnActiveHome = isTitleOnActiveHome(titleId);
+
+        if (!m_folderStore.removeTitle(m_editOriginFolderId, titleId))
+            return false;
+
+        if (m_config.separatePortraitLayout) {
+            if (m_homeLayout.isPortrait()) {
+                m_folderStore.setOnHome(titleId, landSurface, wasOnLand);
+                m_folderStore.setOnHome(titleId, portSurface, true);
+            } else {
+                m_folderStore.setOnHome(titleId, landSurface, true);
+                m_folderStore.setOnHome(titleId, portSurface, wasOnPort);
+            }
+        } else {
+            m_folderStore.setOnHome(titleId, landSurface, true);
+            m_folderStore.setOnHome(titleId, portSurface, true);
+        }
+
+        if (!saveFoldersOrReport("move_out_of_folder"))
             return false;
         refreshFolderPeekComposite(m_editOriginFolderId);
-        const std::uint64_t titleId = m_editHeldTitleId;
-        if (dropIntoRootSlot)
+        if (dropIntoRootSlot && !alreadyOnActiveHome)
             mutableLayoutSlots()[static_cast<std::size_t>(target)] = titleId;
-        // Single-row relies on buildRootFolderModel()'s first-free-slot pass.
+        // Single-row (and deduped drops) rely on buildRootFolderModel().
         m_layoutDirty = true;
         exitEditMode();
         applyDisplayModel(buildRootFolderModel(), titleId, false);
@@ -1968,6 +2021,10 @@ void WiiUMenuApp::openFocusedSelectionProperties() {
         return;
 
     auto* current = focusManager().current();
+    if (current && current == m_sidebar.albumButton()) {
+        showAlbumSettingsDialog();
+        return;
+    }
     if (!current || current->tag() != "glossy_icon" || !m_grid)
         return;
 
@@ -2002,6 +2059,258 @@ void WiiUMenuApp::openFocusedSelectionProperties() {
         else
             showGameContextMenu(icon);
     }
+#endif
+}
+
+std::uint64_t WiiUMenuApp::resolveAlbumFullRamDonorTitleId() const {
+    auto isPreferredRetail = [](const AppEntry& app) {
+        return app.isApplication() && app.titleId != 0
+            && ((app.titleId >> 48) == 0x0100u) && !app.isGameCard();
+    };
+
+    // 1. Prefer an installed retail title on the current HOME page so returning
+    //    from Full-RAM homebrew keeps the user on the same HOME page.
+    if (m_openFolderId == 0 && m_grid) {
+        const int perPage = std::max(1, m_grid->iconsPerPage());
+        const int start = std::max(0, m_grid->currentPage() * perPage);
+        const int end = std::min(m_model.count(), start + perPage);
+        for (int i = start; i < end; ++i) {
+            const auto& entry = m_model.at(i);
+            if (isPreferredRetail(entry))
+                return entry.titleId;
+        }
+        // 2. Otherwise prefer any installed retail title on the active HOME screen.
+        for (int i = 0; i < m_model.count(); ++i) {
+            const auto& entry = m_model.at(i);
+            if (isPreferredRetail(entry))
+                return entry.titleId;
+        }
+    }
+
+    // 3. Fall back to any installed retail title on HOME (when called from a folder),
+    //    then any installed retail title, then any retail/gamecard title.
+    std::uint64_t homeRetail = 0;
+    std::uint64_t anyRetail = 0;
+    std::uint64_t gameCardRetail = 0;
+    const auto surface = (m_config.separatePortraitLayout && m_homeLayout.isPortrait())
+        ? switchu::folders::FolderStore::HomeSurface::Portrait
+        : switchu::folders::FolderStore::HomeSurface::Landscape;
+    for (const auto& app : m_allApps) {
+        if (!app.isApplication() || app.titleId == 0)
+            continue;
+        const bool isRetail = ((app.titleId >> 48) == 0x0100u);
+        if (isRetail && !app.isGameCard()) {
+            if (homeRetail == 0 && m_folderStore.isOnHome(app.titleId, surface))
+                homeRetail = app.titleId;
+            if (anyRetail == 0)
+                anyRetail = app.titleId;
+        } else if (isRetail && gameCardRetail == 0) {
+            gameCardRetail = app.titleId;
+        }
+    }
+    if (homeRetail != 0)
+        return homeRetail;
+    if (anyRetail != 0)
+        return anyRetail;
+    if (gameCardRetail != 0)
+        return gameCardRetail;
+    for (const auto& app : m_allApps) {
+        if (app.isApplication() && app.titleId != 0)
+            return app.titleId;
+    }
+    return 0;
+}
+
+void WiiUMenuApp::handleAlbumAction() {
+#ifdef SWITCHU_MENU
+    // Holding R bypasses Atmosphere's hbmenu override to open the original
+    // Nintendo Album applet, regardless of the configured default action.
+    if (app().input().isHeld(nxui::Button::R) || app().input().isDown(nxui::Button::R)) {
+        scheduleLeaveCapture([this]() { m_launcher.launchAlbum(); });
+        return;
+    }
+    switch (std::clamp(m_config.albumAction, 0, 2)) {
+        case 1:
+            launchAlbumFullRamMode();
+            break;
+        case 2:
+            showAlbumActionMenu();
+            break;
+        default:
+            launchAlbumAppletMode();
+            break;
+    }
+#else
+    m_audio.playSfx(Sfx::Activate);
+#endif
+}
+
+void WiiUMenuApp::launchAlbumAppletMode() {
+#ifdef SWITCHU_MENU
+    const std::uint64_t suspended = m_launcher.suspendedTitleId();
+    // Forwarders (non-0x0100) often run hbmenu/Sphaira in Full RAM; opening
+    // hbmenu again in Applet Mode while suspended can black-screen.
+    if (suspended != 0 && (suspended >> 48) != 0x0100u && m_dialog) {
+        std::string titleName = "Software";
+        for (const auto& app : m_allApps) {
+            if (app.titleId == suspended && !app.title.empty()) {
+                titleName = app.title;
+                break;
+            }
+        }
+        auto& i18n = nxui::I18n::instance();
+        m_dialogReturnFocus = m_sidebar.albumButton();
+        m_audio.playSfx(Sfx::ModalShow);
+        m_dialog->show(
+            i18n.tr("album.conflict.title", "Homebrew already running"),
+            titleName + " " + i18n.tr(
+                "album.conflict.desc",
+                "is currently suspended. Opening hbmenu in Applet Mode while another homebrew app is open can cause a black screen."),
+            {
+                {i18n.tr("button.cancel", "Cancel"), [this]() {}, true},
+                {i18n.tr("album.conflict.open_anyway", "Open Anyway"), [this]() {
+                    scheduleLeaveCapture([this]() { m_launcher.launchAlbum(); });
+                }, true},
+                {i18n.tr("game.close_title", "Close software"), [this]() {
+                    if (m_grid)
+                        m_iconStreamer.startSoftLanding(3.0f, 1, 2.0f, 2);
+                    m_launcher.terminateApplication();
+                }, false},
+            },
+            2,
+            {}
+        );
+        focusManager().setFocus(m_dialog.get());
+        return;
+    }
+    scheduleLeaveCapture([this]() { m_launcher.launchAlbum(); });
+#endif
+}
+
+void WiiUMenuApp::launchAlbumFullRamMode() {
+#ifdef SWITCHU_MENU
+    const std::uint64_t donor = resolveAlbumFullRamDonorTitleId();
+    if (donor == 0) {
+        if (m_dialog) {
+            auto& i18n = nxui::I18n::instance();
+            m_dialogReturnFocus = m_sidebar.albumButton();
+            m_audio.playSfx(Sfx::ModalShow);
+            m_dialog->show(
+                i18n.tr("album.fullram.no_donor_title", "No installed title"),
+                i18n.tr("album.fullram.no_donor_desc",
+                        "Install at least one title to launch Homebrew with Full RAM."),
+                {{i18n.tr("button.ok", "OK"), [this]() {}, true}},
+                0,
+                {}
+            );
+            focusManager().setFocus(m_dialog.get());
+        }
+        return;
+    }
+    const std::uint64_t suspended = m_launcher.suspendedTitleId();
+    if (suspended != 0 && m_dialog) {
+        std::string titleName = "Software";
+        for (const auto& app : m_allApps) {
+            if (app.titleId == suspended && !app.title.empty()) {
+                titleName = app.title;
+                break;
+            }
+        }
+        auto& i18n = nxui::I18n::instance();
+        m_dialogReturnFocus = m_sidebar.albumButton();
+        m_audio.playSfx(Sfx::ModalShow);
+        m_dialog->show(
+            i18n.tr("album.fullram.close_title", "Launch Homebrew (Full RAM)"),
+            i18n.tr("game.close_prefix", "Close") + std::string(" ") + titleName
+                + i18n.tr("album.fullram.close_suffix",
+                          " to launch Homebrew with Full RAM?\nUnsaved progress will be lost."),
+            {
+                {i18n.tr("button.cancel", "Cancel"), [this]() {}, true},
+                {i18n.tr("album.fullram.close_open", "Close & Open"), [this, donor]() {
+                    scheduleLeaveCapture([this, donor]() {
+                        m_launcher.launchHomebrewFullRam(donor);
+                    });
+                }, true},
+            },
+            1,
+            {}
+        );
+        focusManager().setFocus(m_dialog.get());
+        return;
+    }
+    scheduleLeaveCapture([this, donor]() {
+        m_launcher.launchHomebrewFullRam(donor);
+    });
+#endif
+}
+
+void WiiUMenuApp::showAlbumActionMenu() {
+#ifdef SWITCHU_MENU
+    if (!m_contextMenu || !m_sidebar.albumButton())
+        return;
+    auto& i18n = nxui::I18n::instance();
+    m_contextMenuReturnFocus = m_sidebar.albumButton();
+    const nxui::Rect anchor = m_sidebar.albumButton()->focusRect();
+    std::vector<ContextMenu::Item> items;
+    items.push_back({
+        i18n.tr("album.menu.applet", "Launch in Applet Mode"),
+        [this]() {
+            if (m_contextMenu) m_contextMenu->hide();
+            launchAlbumAppletMode();
+        },
+    });
+    items.push_back({
+        i18n.tr("album.menu.fullram", "Launch with Full RAM"),
+        [this]() {
+            if (m_contextMenu) m_contextMenu->hide();
+            launchAlbumFullRamMode();
+        },
+    });
+    items.push_back({
+        i18n.tr("album.menu.settings", "Settings"),
+        [this]() {
+            if (m_contextMenu) m_contextMenu->hide();
+            showAlbumSettingsDialog();
+        },
+    });
+    m_contextMenu->show(anchor, i18n.tr("sidebar.album", "Album"), std::move(items));
+    m_audio.playSfx(Sfx::ModalShow);
+    focusManager().setFocus(m_contextMenu.get());
+#endif
+}
+
+void WiiUMenuApp::showAlbumSettingsDialog() {
+#ifdef SWITCHU_MENU
+    if (!m_dialog)
+        return;
+    auto& i18n = nxui::I18n::instance();
+    m_dialogReturnFocus = m_sidebar.albumButton();
+    const int cur = std::clamp(m_config.albumAction, 0, 2);
+    auto mark = [&](int idx, const std::string& text) {
+        return std::string(cur == idx ? "● " : "○ ") + text;
+    };
+    auto setMode = [this](int mode) {
+        m_config.albumAction = std::clamp(mode, 0, 2);
+        m_config.save();
+        m_audio.playSfx(Sfx::ConfirmPositive);
+    };
+    m_audio.playSfx(Sfx::ModalShow);
+    m_dialog->show(
+        i18n.tr("album.settings.title", "Album Button Options"),
+        i18n.tr("album.settings.desc",
+                "Choose the default action when pressing Album.\nHold R + Album to open the original Nintendo Album.\nHold touch on Album at any time for the quick menu."),
+        {
+            {mark(0, i18n.tr("album.settings.applet", "Launch hbmenu in Applet Mode")),
+             [setMode]() { setMode(0); }, true},
+            {mark(1, i18n.tr("album.settings.fullram", "Launch hbmenu with Full RAM")),
+             [setMode]() { setMode(1); }, true},
+            {mark(2, i18n.tr("album.settings.menu", "Show menu with options")),
+             [setMode]() { setMode(2); }, true},
+        },
+        cur,
+        {}
+    );
+    focusManager().setFocus(m_dialog.get());
 #endif
 }
 
@@ -2609,7 +2918,114 @@ void WiiUMenuApp::showGameContextMenu(GlossyIcon* icon) {
         game.hasSquareCoverArt = SteamGridDbManager::hasGridSquare(titleId);
         game.hasHeroPresentation = SteamGridDbManager::hasHeroPresentation(titleId);
     }
+
+    auto buildFolderEntries = [this, titleId]() {
+        std::vector<GameOptionsScreen::FolderEntry> entries;
+        entries.reserve(m_folderStore.all().size());
+        for (const auto& folder : m_folderStore.all()) {
+            GameOptionsScreen::FolderEntry e;
+            e.id = folder.id;
+            e.name = folder.name;
+            e.titleCount = folder.titleCount();
+            e.member = m_folderStore.containsTitle(folder.id, titleId);
+            e.full = m_folderStore.isFolderFull(folder.id);
+            entries.push_back(std::move(e));
+        }
+        return entries;
+    };
+    game.onLandscapeHome = isTitleOnLandscapeHome(titleId);
+    game.onPortraitHome = m_folderStore.isOnHome(
+        titleId, switchu::folders::FolderStore::HomeSurface::Portrait);
+    game.separatePortraitLayout = m_config.separatePortraitLayout;
+    game.folderSort = std::clamp(m_config.folderListSort, 0, 5);
+    game.folders = buildFolderEntries();
+
+    m_gameOptionsMembershipChanged = false;
     m_gameOptions->setGame(game);
+
+    auto pushFolderState = [this, titleId, buildFolderEntries]() {
+        if (!m_gameOptions)
+            return;
+        m_gameOptions->refreshFolderMembership(
+            isTitleOnLandscapeHome(titleId),
+            m_folderStore.isOnHome(
+                titleId, switchu::folders::FolderStore::HomeSurface::Portrait),
+            m_config.separatePortraitLayout,
+            buildFolderEntries());
+    };
+    m_gameOptions->onLandscapeHomeChange([this, titleId, pushFolderState](bool on) {
+        const auto land = switchu::folders::FolderStore::HomeSurface::Landscape;
+        const auto port = switchu::folders::FolderStore::HomeSurface::Portrait;
+        if (!on && m_folderStore.isOnHome(titleId, land)
+            && m_folderStore.membershipCount(titleId, m_config.separatePortraitLayout) <= 1) {
+            pushFolderState();
+            return;
+        }
+        m_folderStore.setOnHome(titleId, land, on);
+        if (!m_config.separatePortraitLayout)
+            m_folderStore.setOnHome(titleId, port, on);
+        saveFoldersOrReport("landscape_home_membership");
+        m_layoutDirty = true;
+        m_gameOptionsMembershipChanged = true;
+        pushFolderState();
+    });
+    m_gameOptions->onPortraitHomeChange([this, titleId, pushFolderState](bool on) {
+        if (!m_config.separatePortraitLayout) {
+            pushFolderState();
+            return;
+        }
+        const auto port = switchu::folders::FolderStore::HomeSurface::Portrait;
+        if (!on && m_folderStore.isOnHome(titleId, port)
+            && m_folderStore.membershipCount(titleId, true) <= 1) {
+            pushFolderState();
+            return;
+        }
+        m_folderStore.setOnHome(titleId, port, on);
+        saveFoldersOrReport("portrait_home_membership");
+        m_layoutDirty = true;
+        m_gameOptionsMembershipChanged = true;
+        pushFolderState();
+    });
+    m_gameOptions->onSeparatePortraitLayoutChange([this, pushFolderState](bool enabled) {
+        setSeparatePortraitLayout(enabled);
+        m_gameOptionsMembershipChanged = true;
+        pushFolderState();
+    });
+    m_gameOptions->onFolderSortChange([this](int sort) {
+        m_config.folderListSort = std::clamp(sort, 0, 5);
+        m_config.save();
+    });
+    m_gameOptions->onFolderMembershipChange(
+        [this, titleId, pushFolderState](std::uint32_t folderId, bool member) {
+            const auto land = switchu::folders::FolderStore::HomeSurface::Landscape;
+            const auto port = switchu::folders::FolderStore::HomeSurface::Portrait;
+            const bool wasMember = m_folderStore.containsTitle(folderId, titleId);
+            if (wasMember == member) {
+                pushFolderState();
+                return;
+            }
+            if (!member && m_folderStore.membershipCount(
+                    titleId, m_config.separatePortraitLayout) <= 1) {
+                pushFolderState();
+                return;
+            }
+            // Keep Landscape/Portrait HOME checkboxes independent of folder count.
+            const bool wasOnLand = m_folderStore.isOnHome(titleId, land);
+            const bool wasOnPort = m_folderStore.isOnHome(titleId, port);
+            const bool ok = member
+                ? m_folderStore.addTitle(folderId, titleId)
+                : m_folderStore.removeTitle(folderId, titleId);
+            if (ok) {
+                m_folderStore.setOnHome(titleId, land, wasOnLand);
+                m_folderStore.setOnHome(titleId, port, wasOnPort);
+                if (saveFoldersOrReport("folder_membership")) {
+                    refreshFolderPeekComposite(folderId);
+                    m_layoutDirty = true;
+                    m_gameOptionsMembershipChanged = true;
+                }
+            }
+            pushFolderState();
+        });
     m_gameOptions->onMove([this]() {
         if (m_gameOptions) m_gameOptions->hide();
         if (focusTitle(m_gameOptionsTitleId)) {
@@ -2989,6 +3405,7 @@ void WiiUMenuApp::showFolderContextMenu(std::uint32_t folderId) {
                            {local.tr("button.delete", "Delete"), [this, folderId]() {
                                invalidateFolderPeekComposite(folderId);
                                m_folderStore.remove(folderId);
+                               ensureAllTitlesHaveMembership();
                                if (!saveFoldersOrReport("delete")) return;
                                const auto pseudo = folderTitleId(folderId);
                                m_gameSizes.erase(pseudo);
@@ -3240,6 +3657,19 @@ void WiiUMenuApp::handleTouch() {
             m_grid->dragLineToTouchDelta(dx);
             syncLineDragFocus();
         }
+    }
+
+    // Touch hold on the Album sidebar button → compact Applet / Full RAM / Settings popup.
+    if (input.isTouching() && m_touchHitIndex < 0 && !m_editMode
+        && !m_touchLongPressOpenedMenu
+        && m_sidebar.albumButton()
+        && m_sidebar.albumButton()->hitTest(input.touchX(), input.touchY())
+        && std::abs(input.touchDeltaX()) <= kLongPressMoveThreshold
+        && std::abs(input.touchDeltaY()) <= kLongPressMoveThreshold
+        && input.touchDuration() >= kLongPressThreshold) {
+        focusManager().setFocus(m_sidebar.albumButton());
+        showAlbumActionMenu();
+        m_touchLongPressOpenedMenu = true;
     }
 
     if (input.isTouching() && m_touchHitIndex >= 0) {

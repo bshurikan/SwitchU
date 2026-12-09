@@ -79,6 +79,20 @@ inline Result launchUserPage(AccountUid uid) {
     return pushOutStorage(buf, sizeof(buf));
 }
 
+inline Result launchHomebrewFullRam(uint64_t donorTitleId, AccountUid uid = {}) {
+    if (donorTitleId == 0)
+        return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+    uint8_t buf[sizeof(smi::CommandHeader) + sizeof(smi::LaunchAppArgs)]{};
+    auto* hdr = reinterpret_cast<smi::CommandHeader*>(buf);
+    auto* args = reinterpret_cast<smi::LaunchAppArgs*>(buf + sizeof(smi::CommandHeader));
+    hdr->magic      = smi::kCommandMagic;
+    hdr->message    = static_cast<uint32_t>(smi::SystemMessage::LaunchHomebrewFullRam);
+    hdr->request_id = nextRequestId();
+    args->title_id = donorTitleId;
+    std::memcpy(args->user_uid, &uid, sizeof(uid));
+    return pushOutStorage(buf, sizeof(buf));
+}
+
 inline Result launchHomebrewNro(const char* path) {
     if (!path || !path[0])
         return MAKERESULT(Module_Libnx, LibnxError_BadInput);

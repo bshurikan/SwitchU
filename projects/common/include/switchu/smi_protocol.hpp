@@ -77,6 +77,9 @@ enum class SystemMessage : uint32_t {
 
     // Launch an NRO via Atmosphere ECS + vendored uLoader (DataErase takeover).
     LaunchHomebrewNro     = 44,
+
+    // Launch hbmenu.nro with Full RAM via Atmosphere ECS + nx-hbloader on a donor app.
+    LaunchHomebrewFullRam = 45,
 };
 
 enum class MenuStartMode : uint32_t {
@@ -134,6 +137,8 @@ static_assert(sizeof(HomebrewTargetInput) == 4 + 4 + 512 + 2048 + 1024);
 static constexpr uint64_t kHomebrewLoaderProgramId = 0x0100000000001004ULL;
 static constexpr const char* kHomebrewLoaderExefsPath =
     "/switch/SwitchU/bin/loader";
+static constexpr const char* kHomebrewAppLoaderExefsPath =
+    "/switch/SwitchU/bin/loader_app";
 static constexpr const char* kManagerNroPath =
     "sdmc:/switch/SwitchU-Manager/SwitchU-Manager.nro";
 

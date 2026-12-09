@@ -3,10 +3,18 @@
 #include "TabbedOverlayScreen.hpp"
 #include <nxui/core/Texture.hpp>
 #include <cstdint>
+#include <vector>
 
 class GameOptionsScreen final : public TabbedOverlayScreen {
 public:
     enum class ArtworkKind { Hero, Logo, Icon, Poster, PosterWide, SquareCover };
+    struct FolderEntry {
+        std::uint32_t id = 0;
+        std::string name;
+        std::size_t titleCount = 0;
+        bool member = false;
+        bool full = false;
+    };
     struct GameInfo {
         std::uint64_t titleId = 0;
         std::string name;
@@ -22,6 +30,11 @@ public:
         /// Nested Rewrap row: feature on and this title is not already wrapped.
         bool canRewrapTitle = false;
         int sizeIndex = 0;
+        bool onLandscapeHome = true;
+        bool onPortraitHome = true;
+        bool separatePortraitLayout = false;
+        int folderSort = 0;
+        std::vector<FolderEntry> folders;
         bool hasHeroArt = false;
         bool hasHeroPresentation = false;
         bool hasLogoArt = false;
@@ -40,12 +53,26 @@ public:
                                 bool hasPoster, bool hasPosterWide,
                                 bool hasHeroPresentation = false,
                                 bool hasSquareCover = false);
+    /// Rebuild Folders tab in place so last-membership locks / portrait sync update live.
+    void refreshFolderMembership(bool onLandscapeHome,
+                                 bool onPortraitHome,
+                                 bool separatePortraitLayout,
+                                 std::vector<FolderEntry> folders);
     void onMove(VoidCb cb) { m_moveCb = std::move(cb); }
     void onResize(IntCb cb) { m_resizeCb = std::move(cb); }
     void onGiftWrapNewInstallsChange(BoolCb cb) {
         m_giftWrapNewInstallsCb = std::move(cb);
     }
     void onRewrapGift(VoidCb cb) { m_rewrapGiftCb = std::move(cb); }
+    void onLandscapeHomeChange(BoolCb cb) { m_landscapeHomeCb = std::move(cb); }
+    void onPortraitHomeChange(BoolCb cb) { m_portraitHomeCb = std::move(cb); }
+    void onSeparatePortraitLayoutChange(BoolCb cb) {
+        m_separatePortraitLayoutCb = std::move(cb);
+    }
+    void onFolderMembershipChange(std::function<void(std::uint32_t, bool)> cb) {
+        m_folderMembershipCb = std::move(cb);
+    }
+    void onFolderSortChange(IntCb cb) { m_folderSortCb = std::move(cb); }
     void onCloseSoftware(VoidCb cb) { m_closeSoftwareCb = std::move(cb); }
     void onDeleteSoftware(VoidCb cb) { m_deleteSoftwareCb = std::move(cb); }
     void onSelectArtwork(std::function<void(ArtworkKind)> cb) {
@@ -74,6 +101,11 @@ private:
     IntCb m_resizeCb;
     BoolCb m_giftWrapNewInstallsCb;
     VoidCb m_rewrapGiftCb;
+    BoolCb m_landscapeHomeCb;
+    BoolCb m_portraitHomeCb;
+    BoolCb m_separatePortraitLayoutCb;
+    std::function<void(std::uint32_t, bool)> m_folderMembershipCb;
+    IntCb m_folderSortCb;
     VoidCb m_closeSoftwareCb;
     VoidCb m_deleteSoftwareCb;
     std::function<void(ArtworkKind)> m_selectArtworkCb;

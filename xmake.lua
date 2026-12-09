@@ -301,6 +301,20 @@ target("SwitchU")
                 end
                 cprint("${bright green}installed${clear} homebrew loader → %s", loader_dst)
             end
+            -- Vendored switchbrew/nx-hbloader ExeFS — ECS takeover on a donor
+            -- Application for Full-RAM hbmenu launch from the Album button.
+            local loader_app_src = path.join(os.projectdir(), "sd_assets/loader_app")
+            local loader_app_dst = path.join(installdir, "switch/SwitchU/bin/loader_app")
+            if os.isfile(path.join(loader_app_src, "main")) then
+                os.mkdir(loader_app_dst)
+                os.cp(path.join(loader_app_src, "main"), path.join(loader_app_dst, "main"))
+                os.cp(path.join(loader_app_src, "main.npdm"), path.join(loader_app_dst, "main.npdm"))
+                if os.isfile(path.join(loader_app_src, "README.md")) then
+                    os.cp(path.join(loader_app_src, "README.md"),
+                          path.join(loader_app_dst, "README.md"))
+                end
+                cprint("${bright green}installed${clear} full-RAM homebrew loader → %s", loader_app_dst)
+            end
         end)
     end
 target_end()

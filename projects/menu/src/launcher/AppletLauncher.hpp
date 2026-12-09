@@ -21,6 +21,7 @@ public:
     void launchUserPage(AccountUid uid);
     void launchUserCreator();
     void launchHomebrewNro(const char* path);
+    void launchHomebrewFullRam(uint64_t donorTitleId, AccountUid uid = {});
     void launchSwitchUManager();
     void enterSleep();
     void shutdown();
