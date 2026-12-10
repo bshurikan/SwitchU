@@ -414,11 +414,12 @@ target("switchu-daemon")
 target_end()
 
 -- Optional GPLv2 MTP sysmodule (haze). Not a dependency of SwitchU-menu.
--- Ships under sd_out/optional/switchu-mtp/ — copy onto the SD only if wanted.
+-- Opt-in only: not built by a default sysmodule build and not in sd_out/.
+-- Build explicitly with: .\build.ps1 -Target switchu-mtp
 target("switchu-mtp")
     set_kind("binary")
     if not is_plat("cross") then return end
-    set_default(not has_config("homebrew"))
+    set_default(false)
 
     set_toolchains("devkita64")
     set_languages("c++20")
