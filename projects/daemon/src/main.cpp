@@ -91,10 +91,11 @@ extern "C" void __appInit(void) {
     }
     svcOutputDebugString("[SwitchU-daemon] appletInitialize OK", 37);
 
-    rc = timeInitialize();
-    g_timeReady = R_SUCCEEDED(rc);
-    if (R_FAILED(rc))
-        svcOutputDebugString("[SwitchU-daemon] timeInitialize FAIL", 37);
+    // Do not hold timeInitialize() open permanently — libnx opens 5-6 glue/time
+    // IPC sessions that stay pinned across games/homebrew and can exhaust HOS's
+    // global time session cap (0x4D59 / 0x64274) on sysmodule-heavy setups.
+    // All daemon time calls use daemon::ScopedTimeSession on demand.
+    g_timeReady = true;
 
     rc = setsysInitialize();
     g_setsysReady = R_SUCCEEDED(rc);
@@ -248,7 +249,7 @@ extern "C" void __appExit(void) {
     if (g_nsReady) nsExit();
     if (g_setReady) setExit();
     if (g_setsysReady) setsysExit();
-    if (g_timeReady) timeExit();
+    // time sessions are opened on-demand via daemon::ScopedTimeSession.
 
     appletExit();
     fsdevUnmountAll();
@@ -1297,9 +1298,15 @@ static Result setInternetTimeSync(bool enabled) {
 }
 
 static Result setClockFromPosix(u64 targetTimestamp) {
-    // Write through the daemon's existing time:s session. Never open time:a —
-    // that is the exclusive seat Discord can occupy. If the time sysmodule is
-    // busy this IPC waits here (worker thread only) until it is our turn.
+    // Open an on-demand time:s session for the write and release it immediately.
+    // Never open time:a — that is the exclusive seat Discord can occupy.
+    daemon::ScopedTimeSession timeGuard;
+    if (!timeGuard.active) {
+        switchu::FileLog::log(
+            "[settings-time] daemon timeInitialize FAIL rc=0x%X posix=%llu",
+            timeGuard.rc, (unsigned long long)targetTimestamp);
+        return timeGuard.rc;
+    }
     const Result userRc = timeSetCurrentTime(TimeType_UserSystemClock, targetTimestamp);
     const Result localRc = timeSetCurrentTime(TimeType_LocalSystemClock, targetTimestamp);
     switchu::FileLog::log(
@@ -1311,6 +1318,9 @@ static Result setClockFromPosix(u64 targetTimestamp) {
 }
 
 static bool clockMatchesPosix(u64 targetTimestamp) {
+    daemon::ScopedTimeSession timeGuard;
+    if (!timeGuard.active)
+        return false;
     u64 now = 0;
     Result rc = timeGetCurrentTime(TimeType_UserSystemClock, &now);
     if (R_FAILED(rc))
@@ -1414,7 +1424,13 @@ static Result setManualDateTime(const smi::ManualDateTimeArgs& args) {
 
     u64 timestamps[2]{};
     s32 timestampCount = 0;
-    Result rc = timeToPosixTimeWithMyRule(&calendar, timestamps, 2, &timestampCount);
+    Result rc = 0;
+    {
+        daemon::ScopedTimeSession timeGuard;
+        rc = timeGuard.active
+            ? timeToPosixTimeWithMyRule(&calendar, timestamps, 2, &timestampCount)
+            : timeGuard.rc;
+    }
     switchu::FileLog::log(
         "[settings-time] daemon convert %04u-%02u-%02u %02u:%02u rc=0x%X count=%d posix=%llu",
         args.year, args.month, args.day, args.hour, args.minute,

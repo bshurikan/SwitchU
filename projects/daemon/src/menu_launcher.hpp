@@ -7,6 +7,34 @@
 #include <cstdio>
 #include <cstring>
 
+namespace switchu::daemon {
+
+// On-demand libnx time session guard. Keeping timeInitialize() open permanently
+// in qlaunch/daemon holds 5-6 glue/time IPC sessions for the lifetime of the OS,
+// which can push heavily-loaded sysmodule setups (e.g. HATS) over HOS's global
+// time session cap (0x64274 / LibnxError_InitFail_Time 0x4D59 in homebrew/games).
+inline Mutex g_timeSessionMutex{};
+
+struct ScopedTimeSession {
+    Result rc = 0;
+    bool active = false;
+
+    ScopedTimeSession() {
+        mutexLock(&g_timeSessionMutex);
+        rc = timeInitialize();
+        active = R_SUCCEEDED(rc);
+    }
+    ~ScopedTimeSession() {
+        if (active)
+            timeExit();
+        mutexUnlock(&g_timeSessionMutex);
+    }
+    ScopedTimeSession(const ScopedTimeSession&) = delete;
+    ScopedTimeSession& operator=(const ScopedTimeSession&) = delete;
+};
+
+} // namespace switchu::daemon
+
 namespace switchu::daemon::menu_la {
 
 static constexpr AppletId kMenuAppletId = AppletId_LibraryAppletPhotoViewer;
@@ -168,15 +196,20 @@ inline Result startPrepared(smi::MenuStartMode mode, const smi::SystemStatus& st
     }
 
     // Menu time:s is often dead on wake→Lock (0x64274 / clocks=0x1159). Pass
-    // the daemon's working POSIX + TZ offset so the menu can seed a local clock.
+    // the daemon's working POSIX + TZ offset so the menu can seed a local clock,
+    // then immediately release the time session so games/homebrew have full
+    // headroom under HOS's glue/time session cap.
     {
+        daemon::ScopedTimeSession timeGuard;
         smi::MenuTimeSeed seed{};
-        Result timeRc = timeGetCurrentTime(TimeType_UserSystemClock, &seed.posix_utc);
-        if (R_FAILED(timeRc))
+        Result timeRc = timeGuard.active
+            ? timeGetCurrentTime(TimeType_UserSystemClock, &seed.posix_utc)
+            : timeGuard.rc;
+        if (timeGuard.active && R_FAILED(timeRc))
             timeRc = timeGetCurrentTime(TimeType_NetworkSystemClock, &seed.posix_utc);
-        if (R_FAILED(timeRc))
+        if (timeGuard.active && R_FAILED(timeRc))
             timeRc = timeGetCurrentTime(TimeType_LocalSystemClock, &seed.posix_utc);
-        if (R_SUCCEEDED(timeRc) && seed.posix_utc != 0) {
+        if (timeGuard.active && R_SUCCEEDED(timeRc) && seed.posix_utc != 0) {
             TimeCalendarTime cal{};
             TimeCalendarAdditionalInfo info{};
             if (R_SUCCEEDED(timeToCalendarTimeWithMyRule(seed.posix_utc, &cal, &info)))
