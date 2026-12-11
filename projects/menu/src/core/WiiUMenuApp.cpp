@@ -9301,6 +9301,25 @@ void WiiUMenuApp::finalizeRefresh() {
         return;
     }
 
+    // Detect a newly inserted gamecard (e.g. cart hot-swapped while on HOME)
+    // so we can auto-focus its tile without altering the user's layout (#252).
+    std::uint64_t newlyInsertedGameCard = 0;
+    for (const auto& entry : refreshedModel.entries()) {
+        if (!entry.isGameCardInserted())
+            continue;
+        bool wasInserted = false;
+        for (const auto& prev : m_model.entries()) {
+            if (prev.titleId == entry.titleId) {
+                wasInserted = prev.isGameCardInserted();
+                break;
+            }
+        }
+        if (!wasInserted) {
+            newlyInsertedGameCard = entry.titleId;
+            break;
+        }
+    }
+
     // Keep already-uploaded textures mapped by title. Destroying and
     // rebuilding the complete streamer here forced a GPU idle and made every
     // icon reappear progressively after even a one-title catalogue change.
@@ -9316,8 +9335,13 @@ void WiiUMenuApp::finalizeRefresh() {
     m_editBoundIcon = nullptr;
     m_editSourceIcon = nullptr;
 
-    const std::uint64_t focusId = m_refreshPrevFocusTitleId;
+    std::uint64_t focusId = m_refreshPrevFocusTitleId;
     m_refreshPrevFocusTitleId = 0;
+    if (newlyInsertedGameCard != 0 && m_openFolderId == 0) {
+        focusId = newlyInsertedGameCard;
+        DebugLog::log("[refresh] auto-focusing newly inserted gamecard 0x%016lX",
+                      static_cast<unsigned long>(newlyInsertedGameCard));
+    }
     if (m_openFolderId != 0) {
         applyDisplayModel(buildOpenFolderModel(m_openFolderId), focusId, false,
                           {}, true);
@@ -9329,7 +9353,7 @@ void WiiUMenuApp::finalizeRefresh() {
 
     // Layout-aware rebuild (compacts empty pads in single-row).
     applyDisplayModel(buildRootFolderModel(), focusId, false, {}, true);
-    if (m_appLayoutMode == AppLayoutMode::Grid && m_refreshPrevPage > 0)
+    if (newlyInsertedGameCard == 0 && m_appLayoutMode == AppLayoutMode::Grid && m_refreshPrevPage > 0)
         m_grid->setPage(m_refreshPrevPage);
 
     int page = 0, pageSize = 1;
@@ -11753,6 +11777,16 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
             case switchu::smi::MenuMessage::AppViewFlagsUpdate: {
                 uint64_t tid = notif.app_id;
                 uint32_t flags = notif.payload;
+                bool wasInserted = false;
+                for (const auto& entry : m_model.entries()) {
+                    if (entry.titleId == tid) {
+                        wasInserted = entry.isGameCardInserted();
+                        break;
+                    }
+                }
+                const bool nowInserted =
+                    switchu::ns::viewHasFlag(flags, switchu::ns::AppViewFlag_IsGameCard) &&
+                    switchu::ns::viewHasFlag(flags, switchu::ns::AppViewFlag_IsGameCardInserted);
                 m_model.updateViewFlags(tid, flags);
                 for (auto& icon : m_grid->allIcons()) {
                     if (icon->titleId() == tid) {
@@ -11762,6 +11796,17 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
                         icon->setIsGameCard(
                             flags & switchu::ns::AppViewFlag_IsGameCard);
                         break;
+                    }
+                }
+                if (!wasInserted && nowInserted && m_openFolderId == 0 && !m_editMode &&
+                    (!m_lockScreen || !m_lockScreen->isActive()) &&
+                    (!m_settings || !m_settings->isActive()) &&
+                    (!m_quickSettings || !m_quickSettings->isActive()) &&
+                    (!m_themeShop || !m_themeShop->isActive()) &&
+                    (!m_dialog || !m_dialog->isActive())) {
+                    if (focusTitle(tid)) {
+                        DebugLog::log("[gamecard] auto-focusing inserted gamecard 0x%016lX",
+                                      static_cast<unsigned long>(tid));
                     }
                 }
                 break;

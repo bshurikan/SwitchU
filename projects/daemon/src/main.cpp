@@ -455,12 +455,9 @@ static bool shouldDeferViewPolling() {
 static bool shouldDeferCatalogRebuild() {
     if (shouldDeferViewPolling())
         return true;
-    // Close Software / HOME soft-land: a record-event rebuild that starts with
-    // a suspended title can stall inside ns on the daemon main thread. Menu's
-    // terminate SMI then blocks on Interactive Out and the console freezes.
+    // Close Software / HOME soft-land: never overlap a catalog rebuild with an
+    // active TerminateApplication worker.
     if (g_terminateWorkerBusy.load(std::memory_order_acquire))
-        return true;
-    if (daemon::menu_la::isActive() && daemon::app::isRunning())
         return true;
     if (daemon::menu_la::isActive() && !g_menuReadyThisSession)
         return true;
@@ -1013,12 +1010,37 @@ static bool finishCatalogRebuild(CatalogRebuildCtx& ctx, bool* outChanged) {
             }
         }
     }
+    // Build previous flags lookup so view-flag transitions (e.g. gamecard
+    // insert/eject) are pushed to the active menu instead of silently
+    // overwritten before sendViewFlagsUpdates() can diff them (#252).
+    std::unordered_map<uint64_t, uint32_t> prevFlagsMap;
+    if (g_lastRecordSnapshotValid && prevCount > 0) {
+        prevFlagsMap.reserve(static_cast<std::size_t>(prevCount) * 2 + 1);
+        for (s32 j = 0; j < prevCount; ++j)
+            prevFlagsMap[g_lastRecordTids[j]] = g_lastViewFlags[j];
+    }
+
     g_lastRecordCount = count;
+    int pushedFlags = 0;
     for (s32 i = 0; i < count; ++i) {
         g_lastRecordTids[i] = records[i].id;
         g_lastViewFlags[i] = views[i].flags;
         g_lastRecordUpdated[i] = records[i].last_updated;
         g_lastRecordMeta[i] = packRecordMeta(records[i]);
+        if (!changed && !prevFlagsMap.empty()) {
+            const auto it = prevFlagsMap.find(records[i].id);
+            if (it != prevFlagsMap.end() && it->second != views[i].flags) {
+                if (daemon::menu_la::isActive()) {
+                    pushNotification(smi::MenuMessage::AppViewFlagsUpdate,
+                                     records[i].id, views[i].flags);
+                    ++pushedFlags;
+                }
+            }
+        }
+    }
+    if (pushedFlags > 0) {
+        switchu::FileLog::log("[catalog] pushed %d view-flag update(s) during rebuild",
+                              pushedFlags);
     }
     for (s32 i = count; i < prevCount && i < kMaxTrackedApplicationRecords; ++i) {
         g_lastRecordTids[i] = 0;
@@ -3262,7 +3284,9 @@ static void mainLoop() {
             switchu::FileLog::log("[views] skipping initial catch-up event");
         } else {
             switchu::FileLog::log("[views] app record event — starting poll");
-            g_eventPollCountdown  = kViewPollIntervalTicks;
+            // First poll runs almost immediately (~50ms) so gamecard
+            // insert/eject reflects on HOME right away (#252).
+            g_eventPollCountdown  = 5;
             g_eventPollsRemaining = kViewPollAttempts;
         }
     }
@@ -3295,7 +3319,7 @@ static void mainLoop() {
             if (g_catalogViewsStarted) {
                 if (startAsyncCatalogRebuild("record-event"))
                     didWork = true;
-            } else {
+            } else if (!(daemon::menu_la::isActive() && daemon::app::isRunning())) {
                 bool catalogChanged = false;
                 if (rebuildAppCatalog("record-event", &catalogChanged)) {
                     if (catalogChanged) {
@@ -3345,10 +3369,10 @@ static void mainLoop() {
         bool stopPolling = false;
         bool needFullReload = sendViewFlagsUpdates(&stopPolling);
         if (needFullReload) {
-            if (daemon::menu_la::isActive())
-                pushNotification(smi::MenuMessage::AppRecordsChanged);
-            else
-                g_catalogChangedWhileMenuAway.store(true);
+            // sendViewFlagsUpdates() already armed g_appCatalogRefreshPending;
+            // let the async catalog rebuild write the fresh applist.bin before
+            // notifying the menu (pushing AppRecordsChanged here makes the menu
+            // reload the stale catalog — #252).
             g_eventPollsRemaining = 0;
         } else if (stopPolling) {
             g_eventPollsRemaining = 0;
