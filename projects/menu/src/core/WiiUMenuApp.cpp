@@ -1130,10 +1130,12 @@ bool WiiUMenuApp::onCreate() {
                   m_ftViewerReclaimForced ? "forced" : "only when memory is short",
                   kFtViewerReclaimFlag);
     m_ftCaptureRemountProbed = true;
+    m_ftConfigDirPresent = directoryExists("sdmc:/config/switch-frame-tap");
     m_ftCaptureRemountNeeded = !m_frameTapStatus.available();
-    DebugLog::log("[ft-light] capture remount %s (FT up at onCreate=%d)",
+    DebugLog::log("[ft-light] capture remount %s (FT up at onCreate=%d cfgDir=%d)",
                   m_ftCaptureRemountNeeded ? "armed (boot-before-mitm)" : "not needed",
-                  m_frameTapStatus.available() ? 1 : 0);
+                  m_frameTapStatus.available() ? 1 : 0,
+                  m_ftConfigDirPresent ? 1 : 0);
     {
         if (FILE* f = std::fopen("sdmc:/config/SwitchU/ft_capture_remount.txt", "w")) {
             std::fputs(m_ftCaptureRemountNeeded ? "armed\n" : "skip\n", f);
@@ -10531,25 +10533,36 @@ void WiiUMenuApp::restoreFrameTapLightBrowse(const char* reason) {
 
 void WiiUMenuApp::tickFrameTapLightPath(float dt) {
     // FT asks via file while waiting for binders (cold-boot seed fallback).
-    // Opening it on the SD every frame cost the UI thread an SD round trip at
-    // 60 Hz: poll it, fast while a cold-boot remount is armed, else once a second.
-    m_ftRemountFilePollSec += dt;
-    const float remountFilePollSec =
-        (m_ftCaptureRemountNeeded && !m_ftCaptureRemountDone) ? 0.1f : 1.0f;
-    if (m_ftRemountFilePollSec >= remountFilePollSec) {
-        m_ftRemountFilePollSec = 0.f;
-        m_ftAsksRemountFile = false;
-        if (FILE* f = std::fopen("sdmc:/config/switch-frame-tap/need_capture_remount", "rb")) {
-            std::fclose(f);
-            m_ftAsksRemountFile = true;
+    // Only touch sdmc: if Frame Tap's config directory exists or the service
+    // is active; polling fopen() at 10 Hz on the UI thread when FT is not
+    // installed causes severe SD-latency hitches on large libraries.
+    m_ftBootElapsedSec += dt;
+    const bool ftPresent = m_ftConfigDirPresent || m_frameTapStatus.available();
+    if (ftPresent) {
+        m_ftRemountFilePollSec += dt;
+        const bool fastBootWindow =
+            m_ftCaptureRemountNeeded && !m_ftCaptureRemountDone && m_ftBootElapsedSec < 10.f;
+        const float remountFilePollSec = fastBootWindow ? 0.1f : 2.0f;
+        if (m_ftRemountFilePollSec >= remountFilePollSec) {
+            m_ftRemountFilePollSec = 0.f;
+            m_ftAsksRemountFile = false;
+            if (FILE* f = std::fopen("sdmc:/config/switch-frame-tap/need_capture_remount", "rb")) {
+                std::fclose(f);
+                m_ftAsksRemountFile = true;
+            }
         }
+    } else {
+        m_ftAsksRemountFile = false;
     }
     const bool ftAsksRemount = m_ftAsksRemountFile;
     // Poll faster while FT is asking for headroom, or while a cold-boot
-    // capture remount is armed (must beat the viewer→seed race).
-    const float pollMs = m_frameTapStatus.needsHeadroom() || m_ftHeadroomHoldActive
-        || ftAsksRemount || (m_ftCaptureRemountNeeded && !m_ftCaptureRemountDone)
-        ? 100.f : 500.f;
+    // capture remount is armed on a console that actually has FT.
+    const float pollMs = !ftPresent
+        ? 2000.f
+        : (m_frameTapStatus.needsHeadroom() || m_ftHeadroomHoldActive
+           || ftAsksRemount
+           || (m_ftCaptureRemountNeeded && !m_ftCaptureRemountDone && m_ftBootElapsedSec < 10.f)
+               ? 100.f : 500.f);
     m_frameTapStatus.probe(dt, pollMs);
     const bool viewer = m_frameTapStatus.viewerConnected();
     // Remount only when FT asks (need_capture_remount) or a viewer connects
@@ -11448,7 +11461,7 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
             warmThemeShopScan();
     }
 
-    // Public HTTPS clock sync once per console boot (quiet; retry until online).
+    // Public HTTPS clock sync once per console boot (quiet; bounded offline retries).
     if (m_config.webClockSyncEnabled && !m_webClockBootSyncStarted) {
         if (leaveSplashActive() || m_deferredInitialAssetFrames > 0) {
             m_webClockBootSyncDelayFrames =
@@ -11456,7 +11469,13 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
         } else if (m_webClockBootSyncDelayFrames > 0) {
             --m_webClockBootSyncDelayFrames;
         } else if (!themeshop::http::isInternetReadyForHttp()) {
-            m_webClockBootSyncDelayFrames = 45;
+            constexpr int kMaxOfflineChecks = 5;
+            if (++m_webClockBootInternetChecks >= kMaxOfflineChecks) {
+                m_webClockBootSyncStarted = true;
+                DebugLog::log("[boot] public web clock sync skipped (offline)");
+            } else {
+                m_webClockBootSyncDelayFrames = 300;
+            }
         } else {
             m_webClockBootSyncStarted = true;
             createSettings();
@@ -11475,7 +11494,13 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
         } else if (m_updateBootCheckDelayFrames > 0) {
             --m_updateBootCheckDelayFrames;
         } else if (!themeshop::http::isInternetReadyForHttp()) {
-            m_updateBootCheckDelayFrames = 60;
+            constexpr int kMaxOfflineChecks = 5;
+            if (++m_updateBootInternetChecks >= kMaxOfflineChecks) {
+                m_updateBootCheckStarted = true;
+                DebugLog::log("[boot] SwitchU update check skipped (offline)");
+            } else {
+                m_updateBootCheckDelayFrames = 300;
+            }
         } else {
             m_updateBootCheckStarted = true;
             createSettings();

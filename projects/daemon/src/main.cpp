@@ -752,6 +752,12 @@ static bool writeAppCatalogFile(bool* outSkipped = nullptr) {
 // Boot fast path: treat the applist.bin left by the previous session as the
 // catalog the menu is about to read, and remember its bytes so the deferred
 // rebuild can tell whether anything really changed.
+// Seeded view_flags from applist.bin on warm boot so boot-deferred catalog
+// rebuilds can reuse cached flags for unchanged titles instead of stalling for
+// minutes running queryApplicationViews on 500+ titles.
+static std::mutex g_seededViewFlagsMutex;
+static std::unordered_map<uint64_t, uint32_t> g_seededViewFlags;
+
 static bool seedCatalogFromDisk() {
     std::ifstream f(kAppCatalogPath, std::ios::binary | std::ios::ate);
     if (!f.is_open())
@@ -778,6 +784,8 @@ static bool seedCatalogFromDisk() {
     struct SeedEntry { uint64_t tid; CachedControlMeta meta; };
     std::vector<SeedEntry> seeds;
     seeds.reserve(count);
+    std::unordered_map<uint64_t, uint32_t> seededViews;
+    seededViews.reserve(static_cast<size_t>(count) * 2 + 1);
     size_t pos = sizeof(count);
     for (uint32_t i = 0; i < count; ++i) {
         smi::AppEntryHeader eh{};
@@ -788,6 +796,8 @@ static bool seedCatalogFromDisk() {
         const size_t payload = static_cast<size_t>(eh.name_len) + eh.icon_data_len;
         if (pos + payload > bytes.size())
             break;
+        if (eh.title_id != 0)
+            seededViews[eh.title_id] = eh.view_flags;
         if (eh.title_id != 0 && eh.startup_user_known != 0) {
             SeedEntry s;
             s.tid = eh.title_id;
@@ -813,9 +823,63 @@ static bool seedCatalogFromDisk() {
                               static_cast<unsigned>(seeds.size()));
     }
 
+    {
+        std::lock_guard<std::mutex> lock(g_seededViewFlagsMutex);
+        g_seededViewFlags = std::move(seededViews);
+    }
+
     g_lastCatalogBytes = std::move(bytes);
     g_lastCatalogBytesValid = true;
     return true;
+}
+
+static void queryApplicationViewsBootSeeded(
+    const std::vector<switchu::ns::ExtApplicationRecord>& records,
+    std::vector<switchu::ns::ExtApplicationView>& outViews) {
+    std::unordered_map<uint64_t, uint32_t> seeded;
+    {
+        std::lock_guard<std::mutex> lock(g_seededViewFlagsMutex);
+        seeded.swap(g_seededViewFlags);
+    }
+    if (seeded.empty()) {
+        queryApplicationViews(records, outViews, "catalog");
+        return;
+    }
+
+    outViews.assign(records.size(), switchu::ns::ExtApplicationView{});
+    std::vector<switchu::ns::ExtApplicationRecord> deltaRecords;
+    std::vector<size_t> deltaIndices;
+    size_t reused = 0;
+
+    for (size_t i = 0; i < records.size(); ++i) {
+        const auto it = seeded.find(records[i].id);
+        if (it != seeded.end()) {
+            const uint32_t flags = it->second;
+            const bool isDownloading =
+                switchu::ns::viewHasFlag(flags, switchu::ns::AppViewFlag_IsDownloading);
+            const bool isGameCard =
+                switchu::ns::viewHasFlag(flags, switchu::ns::AppViewFlag_IsGameCard);
+            if (!isDownloading && !isGameCard) {
+                outViews[i].flags = flags;
+                ++reused;
+                continue;
+            }
+        }
+        deltaRecords.push_back(records[i]);
+        deltaIndices.push_back(i);
+    }
+
+    if (!deltaRecords.empty()) {
+        std::vector<switchu::ns::ExtApplicationView> deltaViews;
+        if (queryApplicationViews(deltaRecords, deltaViews, "catalog-boot-delta")) {
+            for (size_t k = 0; k < deltaRecords.size() && k < deltaViews.size(); ++k)
+                outViews[deltaIndices[k]] = deltaViews[k];
+        }
+    }
+
+    switchu::FileLog::log(
+        "[catalog] boot-deferred reused %zu cached view(s), queried %zu delta",
+        reused, deltaRecords.size());
 }
 
 static void loadHomeSettleOverride() {
@@ -990,7 +1054,10 @@ static bool rebuildAppCatalog(const char* reason, bool* outChanged = nullptr) {
     CatalogRebuildCtx ctx;
     if (!beginCatalogRebuild(reason, ctx))
         return false;
-    queryApplicationViews(ctx.records, ctx.views, "catalog");
+    if (reason && std::strcmp(reason, "boot-deferred") == 0)
+        queryApplicationViewsBootSeeded(ctx.records, ctx.views);
+    else
+        queryApplicationViews(ctx.records, ctx.views, "catalog");
     ctx.viewsDoneMs = elapsedMsSince(ctx.startedAt);
     return finishCatalogRebuild(ctx, outChanged);
 }
@@ -4015,7 +4082,11 @@ static void catalogViewsThreadFunc(void* arg) {
             continue;
         }
         g_asyncCatalog.recordsDoneMs = elapsedMsSince(g_asyncCatalog.startedAt);
-        queryApplicationViews(g_asyncCatalog.records, g_asyncCatalog.views, "catalog");
+        if (g_asyncCatalog.reason && std::strcmp(g_asyncCatalog.reason, "boot-deferred") == 0) {
+            queryApplicationViewsBootSeeded(g_asyncCatalog.records, g_asyncCatalog.views);
+        } else {
+            queryApplicationViews(g_asyncCatalog.records, g_asyncCatalog.views, "catalog");
+        }
         g_asyncCatalog.viewsDoneMs = elapsedMsSince(g_asyncCatalog.startedAt);
         g_asyncCatalogDone.store(true);
         ueventSignal(&g_mainWakeEvent);

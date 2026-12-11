@@ -715,6 +715,8 @@ private:
     float                    m_backdropSyncSec = 0.f;
     // need_capture_remount poll (first tick checks at once).
     float                    m_ftRemountFilePollSec = 1e9f;
+    float                    m_ftBootElapsedSec = 0.f;
+    bool                     m_ftConfigDirPresent = false;
     bool                     m_ftAsksRemountFile = false;
     static constexpr float   kFrameTapViewerGoneLeaveSec = 4.f;
     // After NeedHeadroom reclaim+ACK, hold focus-only and skip re-reclaim so
@@ -1187,8 +1189,10 @@ private:
     bool m_webClockBootSyncStarted = false;
     int  m_webClockBootSyncDelayFrames = 0;
     int  m_webClockBootSyncFailures = 0;
+    int  m_webClockBootInternetChecks = 0;
     bool m_updateBootCheckStarted = false;
     int  m_updateBootCheckDelayFrames = 0;
+    int  m_updateBootInternetChecks = 0;
     bool m_deferredStaticTextures = false;
     int  m_deferredProfileFrames = 0;
     struct DeferredProfileList {
