@@ -32,4 +32,8 @@ bool restoreTvDisplayMagnification();
 // 1280×720; pair with Input::setDisplayOrientation so touch/sticks match.
 bool applyHomeOrientation(HomeOrientation orientation);
 
+// True when the console is currently docked (TV / Console mode), using the
+// daemon-forwarded operation mode when known so stale libnx caches don't lie.
+bool isConsoleDocked();
+
 } // namespace switchu::menu

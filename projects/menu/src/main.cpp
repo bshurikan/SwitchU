@@ -60,6 +60,7 @@ bool initScreenFitLayer(std::uint64_t) { return false; }
 bool applyScreenUnderscan(int) { return true; }
 bool restoreTvDisplayMagnification() { return true; }
 bool applyHomeOrientation(HomeOrientation) { return true; }
+bool isConsoleDocked() { return appletGetOperationMode() == AppletOperationMode_Console; }
 #else
 namespace {
 u64 g_managedLayerId = 0;
@@ -226,6 +227,13 @@ bool restoreTvDisplayMagnification() {
                   fullW, fullH, rc);
     viCloseDisplay(&display);
     return R_SUCCEEDED(rc);
+}
+
+bool isConsoleDocked() {
+    const int mode = (g_lastKnownOperationMode >= 0)
+        ? g_lastKnownOperationMode
+        : static_cast<int>(appletGetOperationMode());
+    return mode == static_cast<int>(AppletOperationMode_Console);
 }
 #endif
 
