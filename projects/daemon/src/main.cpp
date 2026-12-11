@@ -301,6 +301,11 @@ static int g_batteryReadyPushesLeft = 0;
 static uint64_t g_lastBatteryPollTick = 0;
 static constexpr uint64_t kBatteryHeartbeatNs = 30ULL * 1'000'000'000ULL;
 static std::atomic<Result> g_eventGcMountRc{0};
+// Main-thread only: set on a GameCardMountFailure event, cleared once a forced
+// catalog re-check has been queued (or after kGcMountRetryGiveUpNs).
+static uint64_t g_gcMountRetryStartTick = 0;
+static constexpr uint64_t kGcMountRetryDelayNs = 3'000'000'000ULL;
+static constexpr uint64_t kGcMountRetryGiveUpNs = 20'000'000'000ULL;
 static bool g_initialEventSkipped = false;
 static int  g_eventPollCountdown  = 0;
 static int  g_eventPollsRemaining = 0;
@@ -879,6 +884,73 @@ static void queryApplicationViewsBootSeeded(
         reused, deltaRecords.size());
 }
 
+// Last-known per-title state from the previous published catalog. Lets a
+// record-event rebuild reuse NS view flags for titles whose record stamp and
+// flags are unchanged, instead of re-querying all ~170 titles (6s cold).
+struct KnownViewState {
+    uint32_t flags = 0;
+    uint64_t updated = 0;
+    uint16_t meta = 0;
+};
+
+// Record-event rebuilds: reuse last-known flags for titles whose record stamp
+// (last_updated / packed meta) is unchanged and which are neither gamecard nor
+// downloading. Only new/changed/gamecard/downloading titles hit ns.
+static void queryApplicationViewsDelta(
+    const std::vector<switchu::ns::ExtApplicationRecord>& records,
+    std::vector<switchu::ns::ExtApplicationView>& outViews,
+    const std::unordered_map<uint64_t, KnownViewState>& known) {
+    if (known.empty()) {
+        queryApplicationViews(records, outViews, "catalog");
+        return;
+    }
+
+    outViews.assign(records.size(), switchu::ns::ExtApplicationView{});
+    std::vector<switchu::ns::ExtApplicationRecord> deltaRecords;
+    std::vector<size_t> deltaIndices;
+    size_t reused = 0;
+
+    for (size_t i = 0; i < records.size(); ++i) {
+        const auto it = known.find(records[i].id);
+        if (it != known.end()) {
+            const KnownViewState& k = it->second;
+            const bool changed = records[i].last_updated != k.updated ||
+                                 packRecordMeta(records[i]) != k.meta;
+            const bool isDownloading =
+                switchu::ns::viewHasFlag(k.flags, switchu::ns::AppViewFlag_IsDownloading);
+            const bool isGameCard =
+                switchu::ns::viewHasFlag(k.flags, switchu::ns::AppViewFlag_IsGameCard);
+            if (!changed && !isDownloading && !isGameCard) {
+                outViews[i].flags = k.flags;
+                ++reused;
+                continue;
+            }
+        }
+        deltaRecords.push_back(records[i]);
+        deltaIndices.push_back(i);
+    }
+
+    if (!deltaRecords.empty()) {
+        std::vector<switchu::ns::ExtApplicationView> deltaViews;
+        const bool ok = queryApplicationViews(deltaRecords, deltaViews, "catalog-delta");
+        for (size_t k = 0; k < deltaRecords.size(); ++k) {
+            const size_t idx = deltaIndices[k];
+            if (ok && k < deltaViews.size()) {
+                outViews[idx] = deltaViews[k];
+            } else {
+                // Query failed: keep last-known flags rather than publishing 0.
+                const auto it = known.find(deltaRecords[k].id);
+                if (it != known.end())
+                    outViews[idx].flags = it->second.flags;
+            }
+        }
+    }
+
+    switchu::FileLog::log(
+        "[catalog] delta reused %zu cached view(s), queried %zu delta",
+        reused, deltaRecords.size());
+}
+
 static void loadHomeSettleOverride() {
     std::ifstream f(kHomeSettleOverridePath);
     if (!f.is_open())
@@ -938,6 +1010,7 @@ struct CatalogRebuildCtx {
     unsigned long viewsDoneMs = 0;
     std::vector<switchu::ns::ExtApplicationRecord> records;
     std::vector<switchu::ns::ExtApplicationView> views;
+    std::unordered_map<uint64_t, KnownViewState> knownViews;
 };
 
 // Shared catalog bookkeeping that must stay on the main thread (touches
@@ -1100,6 +1173,20 @@ static bool startAsyncCatalogRebuild(const char* reason) {
     g_asyncCatalog = CatalogRebuildCtx{};
     g_asyncCatalog.reason = reason ? reason : "?";
     g_asyncCatalog.startedAt = armGetSystemTick();
+    // Snapshot last-published per-title state on the main thread; the worker
+    // only reads this copy (boot-deferred uses its own seeded map instead).
+    if (g_lastRecordSnapshotValid && g_lastRecordCount > 0 &&
+        std::strcmp(g_asyncCatalog.reason, "boot-deferred") != 0) {
+        const s32 n = std::min<s32>(g_lastRecordCount, kMaxTrackedApplicationRecords);
+        g_asyncCatalog.knownViews.reserve(static_cast<size_t>(n));
+        for (s32 i = 0; i < n; ++i) {
+            KnownViewState st;
+            st.flags = g_lastViewFlags[i];
+            st.updated = g_lastRecordUpdated[i];
+            st.meta = g_lastRecordMeta[i];
+            g_asyncCatalog.knownViews[g_lastRecordTids[i]] = st;
+        }
+    }
     switchu::FileLog::log("[catalog] rebuild queued reason=%s tick_ms=%lu",
                           g_asyncCatalog.reason, tickMsNow());
     g_asyncCatalogFailed.store(false);
@@ -3386,6 +3473,23 @@ static void mainLoop() {
         if (daemon::menu_la::isActive()) {
             pushNotification(smi::MenuMessage::GameCardMountFailure, 0,
                              (uint32_t)g_eventGcMountRc.load());
+            // Give a re-seated card a moment to settle, then force one fresh
+            // catalog read (the record-event gate may see no change and skip).
+            g_gcMountRetryStartTick = armGetSystemTick();
+        }
+    }
+    if (g_gcMountRetryStartTick != 0) {
+        if (!daemon::menu_la::isActive() ||
+            elapsedNsSince(g_gcMountRetryStartTick) > kGcMountRetryGiveUpNs) {
+            g_gcMountRetryStartTick = 0;
+        } else if (elapsedNsSince(g_gcMountRetryStartTick) >= kGcMountRetryDelayNs &&
+                   g_catalogViewsStarted && !g_asyncCatalogInFlight.load() &&
+                   !shouldDeferCatalogRebuild()) {
+            g_gcMountRetryStartTick = 0;
+            if (startAsyncCatalogRebuild("gc-mount-retry")) {
+                switchu::FileLog::log("[gc] mount-failure re-check queued");
+                didWork = true;
+            }
         }
     }
     // Keep the request until a menu is actually there AND PSM answers. Clearing
@@ -4109,7 +4213,8 @@ static void catalogViewsThreadFunc(void* arg) {
         if (g_asyncCatalog.reason && std::strcmp(g_asyncCatalog.reason, "boot-deferred") == 0) {
             queryApplicationViewsBootSeeded(g_asyncCatalog.records, g_asyncCatalog.views);
         } else {
-            queryApplicationViews(g_asyncCatalog.records, g_asyncCatalog.views, "catalog");
+            queryApplicationViewsDelta(g_asyncCatalog.records, g_asyncCatalog.views,
+                                       g_asyncCatalog.knownViews);
         }
         g_asyncCatalog.viewsDoneMs = elapsedMsSince(g_asyncCatalog.startedAt);
         g_asyncCatalogDone.store(true);

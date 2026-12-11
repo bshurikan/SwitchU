@@ -11769,8 +11769,31 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
                 m_launcher.setSuspendedTitleId(notif.app_id);
                 m_sysMsg.pushAction(SysAction::HomeButton);
                 break;
-            case switchu::smi::MenuMessage::AppRecordsChanged:
             case switchu::smi::MenuMessage::GameCardMountFailure:
+                // payload = Horizon Result. Module 2 = FS; shown as Nintendo
+                // formats it (2000+module)-(description), e.g. 2002-2674.
+                if (m_dialog && !m_dialog->isActive()) {
+                    const unsigned mod = static_cast<unsigned>(notif.payload & 0x1FFu);
+                    const unsigned desc = static_cast<unsigned>((notif.payload >> 9) & 0x1FFFu);
+                    char code[48]{};
+                    std::snprintf(code, sizeof(code), "Error %04u-%04u", 2000u + mod, desc);
+                    auto& i18n = nxui::I18n::instance();
+                    const std::string message =
+                        i18n.tr("gamecard.read_failed",
+                                "The game card could not be read. Make sure it is fully "
+                                "seated, then remove and reinsert it.") +
+                        "\n" + code;
+                    m_dialogReturnFocus = focusManager().current();
+                    m_dialog->show(i18n.tr("gamecard.read_failed_title", "Game card"),
+                                   message,
+                                   {{i18n.tr("button.ok", "OK"), []() {}, true}},
+                                   0, {});
+                    focusManager().setFocus(m_dialog.get());
+                }
+                m_refreshQueued = true;
+                m_deferredRefreshFrames = std::max(m_deferredRefreshFrames, 3);
+                break;
+            case switchu::smi::MenuMessage::AppRecordsChanged:
                 m_refreshQueued = true;
                 m_deferredRefreshFrames = std::max(m_deferredRefreshFrames, 3);
                 break;
